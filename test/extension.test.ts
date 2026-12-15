@@ -70,6 +70,7 @@ function host() {
 		getContextUsage: () => ({ tokens: 1000, contextWindow: 200000, percent: 0.5 }),
 		abort: () => sent.push({ abort: true }),
 		compact: (o: any) => sent.push({ compact: o ?? {} }),
+		shutdown: () => sent.push({ shutdown: true }),
 	};
 	const pi: any = {
 		on: (name: string, fn: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
@@ -180,6 +181,8 @@ test("prompts from the phone reach pi, steering or queueing while it works", asy
 	assert.deepEqual(h.sent.at(-1), { compact: { customInstructions: "keep the API notes" } });
 	await call("abort");
 	assert.deepEqual(h.sent.at(-1), { abort: true });
+	assert.deepEqual(await call("close"), { ok: true, closeTab: false });
+	await until(() => !!h.sent.at(-1)?.shutdown);
 	h.setIdle(true);
 	await assert.rejects(call("send", { text: "  " }), /empty/);
 });

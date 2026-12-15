@@ -1536,7 +1536,7 @@
 						if (asks.length) trail.appendChild(el("span", "badge", String(asks.length)));
 						trail.appendChild(a.agent === S.current ? icon("check", "check") : icon("chev-right", "trail"));
 						const where = several() ? machineName(a.agent) : "";
-						row(g, {
+						const r = row(g, {
 							lead: el("span", `lead dot ${a.status}`),
 							title: a.name,
 							sub: [where, a.task || shortPath(a.cwd)].filter(Boolean).join(" · "),
@@ -1549,6 +1549,7 @@
 								openAgent(a.agent);
 							},
 						});
+						swipeToClose(r, () => closeAgent(a.agent, a.name, true));
 					}
 				}
 				// A computer that can't be reached says so, instead of its sessions silently vanishing.
@@ -1567,6 +1568,77 @@
 			},
 			{ title: "Sessions", subtitle: several() ? `On ${fleet.machines.length} computers` : `On ${S.device?.host || "your computer"}` },
 		);
+	}
+
+	/** Swipe a row left to show a red Close button behind it; tap it to close, swipe back or tap the row to hide it. */
+	function swipeToClose(r, fn) {
+		const W = 88;
+		const wrap = el("div", "swipe");
+		r.replaceWith(wrap);
+		const act = el("button", "swipe-act", "Close");
+		act.onclick = (e) => {
+			e.stopPropagation();
+			set(0);
+			fn();
+		};
+		wrap.append(act, r);
+		let x0 = null;
+		let y0 = 0;
+		let base = 0;
+		let dx = 0;
+		let horiz = null;
+		const set = (v) => {
+			dx = v;
+			r.style.transform = v ? `translateX(${v}px)` : "";
+		};
+		r.addEventListener("touchstart", (e) => {
+			x0 = e.touches[0].clientX;
+			y0 = e.touches[0].clientY;
+			base = dx;
+			horiz = null;
+			r.swiped = false;
+			r.style.transition = "none";
+		}, { passive: true });
+		r.addEventListener("touchmove", (e) => {
+			if (x0 === null) return;
+			const mx = e.touches[0].clientX - x0;
+			const my = e.touches[0].clientY - y0;
+			if (horiz === null && Math.hypot(mx, my) > 8) horiz = Math.abs(mx) > Math.abs(my);
+			if (!horiz) return;
+			set(Math.max(-W * 1.4, Math.min(0, base + mx)));
+		}, { passive: true });
+		const end = () => {
+			if (x0 === null) return;
+			r.style.transition = "";
+			const moved = horiz;
+			x0 = null;
+			if (!moved) return;
+			r.swiped = true;
+			set(dx < -W / 2 ? -W : 0);
+		};
+		r.addEventListener("touchend", end);
+		r.addEventListener("touchcancel", end);
+		r.addEventListener("click", (e) => {
+			// A swipe ends in a click on some phones; an open row closes instead of opening the chat.
+			if (r.swiped || dx) {
+				e.stopImmediatePropagation();
+				e.preventDefault();
+				if (!r.swiped) set(0);
+				r.swiped = false;
+			}
+		}, true);
+	}
+
+	/** Asks, then quits pi for that session on its computer; the chat stays saved. */
+	async function closeAgent(agent, name, fromList) {
+		if (!confirm(`Close ${name || "this session"}? pi quits on the computer; the chat stays saved.`)) return;
+		try {
+			await call("close", {}, agent);
+			toast("Closing session…");
+			if (fromList) setTimeout(() => !$("sheet").hidden && $("sheetTitle")?.textContent === "Sessions" && sessionsSheet(), 1500);
+		} catch (e) {
+			toast(/unknown/i.test(e.message) ? "That pi is running an older pi-mobile; restart it to close it from here" : e.message, "error");
+		}
 	}
 
 	/** Starts pi in a herdr tab on a computer: pick it (if several run herdr), a folder, and maybe a first prompt. */

@@ -1,13 +1,14 @@
 // The bridge runs inside one pi session: it publishes the session's activity to the hub,
 // serves snapshots, executes remote commands, and lets a phone answer extension dialogs.
 
+import { spawn } from "node:child_process";
 import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomId } from "./crypto.ts";
 import { actionKey, Once } from "./once.ts";
 
 /** Phone requests that change the session: run at most once per idempotency key. */
-const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "spawn"]);
+const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "spawn", "close"]);
 import { HubLink, type LinkState } from "./link.ts";
 import {
 	type AgentEvent,
@@ -425,6 +426,20 @@ export class Bridge {
 				return { ok: true };
 			case "spawn":
 				return spawnPi({ cwd: String(p.cwd ?? ""), prompt: typeof p.prompt === "string" ? p.prompt : undefined, spawnId: String(p.spawnId ?? "") });
+			case "close": {
+				// Quit this pi from the phone. Answer first, then exit. A herdr tab the phone opened is
+				// closed too; a tab you opened yourself keeps its shell.
+				const pane = process.env.HERDR_PANE_ID;
+				const closeTab = inHerdr() && !!pane && !!process.env.PI_MOBILE_SPAWN;
+				setTimeout(() => {
+					if (closeTab) {
+						const bin = process.env.HERDR_BIN_PATH || "herdr";
+						spawn("sh", ["-c", 'sleep 2; "$0" pane close "$1"', bin, pane!], { detached: true, stdio: "ignore" }).unref();
+					}
+					this.ctx.shutdown();
+				}, 300);
+				return { ok: true, closeTab };
+			}
 			case "commands":
 				return this.pi
 					.getCommands()
