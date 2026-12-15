@@ -2,7 +2,7 @@
 // serves snapshots, executes remote commands, and lets a phone answer extension dialogs.
 
 import { basename } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { randomId } from "./crypto.ts";
 import { actionKey, Once } from "./once.ts";
 
@@ -424,7 +424,28 @@ export class Bridge {
 				this.ctx.compact(p.instructions ? { customInstructions: String(p.instructions) } : undefined);
 				return { ok: true };
 			case "spawn":
-				return spawnPi({ cwd: String(p.cwd ?? ""), prompt: typeof p.prompt === "string" ? p.prompt : undefined, spawnId: String(p.spawnId ?? "") });
+				return spawnPi({
+					cwd: String(p.cwd ?? ""),
+					prompt: typeof p.prompt === "string" ? p.prompt : undefined,
+					session: typeof p.session === "string" && p.session.endsWith(".jsonl") ? p.session : undefined,
+					spawnId: String(p.spawnId ?? ""),
+				});
+			case "history": {
+				// Every saved session on this computer, newest first, so the phone can reopen old chats.
+				const all = await SessionManager.listAll();
+				return all
+					.filter((s: any) => s.messageCount > 0)
+					.sort((a: any, b: any) => +b.modified - +a.modified)
+					.slice(0, Number(p?.limit) || 500)
+					.map((s: any) => ({
+						path: s.path,
+						cwd: s.cwd,
+						name: s.name,
+						first: String(s.firstMessage ?? "").split("\n")[0].slice(0, 120),
+						modified: +s.modified,
+						count: s.messageCount,
+					}));
+			}
 			case "commands":
 				return this.pi
 					.getCommands()

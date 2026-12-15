@@ -1563,10 +1563,66 @@
 					add.append(icon("plus"), "New session");
 					add.onclick = () => newSessionSheet();
 					body.appendChild(add);
+					const hist = el("button", "btn");
+					hist.append(icon("folder"), "Chat history");
+					hist.onclick = () => historySheet();
+					body.appendChild(hist);
 				}
 			},
 			{ title: "Sessions", subtitle: several() ? `On ${fleet.machines.length} computers` : `On ${S.device?.host || "your computer"}` },
 		);
+	}
+
+	/** Every saved session on a herdr computer; tapping one reopens it in a new herdr tab. */
+	async function historySheet(filter = "") {
+		const starter = [...S.agents.values()].find((a) => a.herdr && fleet.machineOf(a.agent) === fleet.machineOf(S.current))?.agent
+			|| [...S.agents.values()].find((a) => a.herdr)?.agent;
+		if (!starter) return toast("Chat history needs pi running inside herdr", "error");
+		openSheet((body) => body.appendChild(el("p", "note", "Loading history…")), { title: "Chat history" });
+		let list;
+		try {
+			list = await call("history", { limit: 500 }, starter);
+		} catch (e) {
+			closeSheet();
+			return toast(e.message, "error");
+		}
+		const draw = (q) => openSheet((body) => {
+			const search = el("input", "sheet-search");
+			search.type = "search";
+			search.placeholder = "Search chats";
+			search.value = q;
+			search.oninput = () => {
+				clearTimeout(draw.t);
+				draw.t = setTimeout(() => draw(search.value), 250);
+			};
+			body.appendChild(search);
+			const needle = q.trim().toLowerCase();
+			const shown = needle ? list.filter((s) => `${s.name || ""} ${s.first} ${s.cwd}`.toLowerCase().includes(needle)) : list;
+			section(body, "Sessions", shown.length);
+			const g = group(body);
+			for (const s of shown.slice(0, 200)) {
+				const when = new Date(s.modified).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+				row(g, {
+					lead: "folder",
+					title: s.name || s.first || "(no text)",
+					sub: `${when} · ${s.count} msgs · ${s.cwd.replace(/^\/home\/[^/]+/, "~")}`,
+					onclick: async () => {
+						const spawnId = Math.random().toString(36).slice(2, 10);
+						try {
+							S.spawning = spawnId;
+							await call("spawn", { cwd: s.cwd, session: s.path, spawnId }, starter);
+							closeSheet();
+							toast("Opening chat…");
+						} catch (e) {
+							S.spawning = null;
+							toast(e.message, "error");
+						}
+					},
+				});
+			}
+			if (q) setTimeout(() => { search.focus(); search.setSelectionRange(q.length, q.length); });
+		}, { title: "Chat history", subtitle: "Tap a chat to reopen it in a new herdr tab" });
+		draw(filter);
 	}
 
 	/** Starts pi in a herdr tab on a computer: pick it (if several run herdr), a folder, and maybe a first prompt. */

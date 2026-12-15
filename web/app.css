@@ -494,6 +494,8 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 .field > span { display: block; font-size: 13px; font-weight: 650; color: var(--muted); margin: 0 4px 6px; }
 .field input, .field textarea { display: block; width: 100%; min-height: 48px; padding: 12px 14px; border-radius: var(--r-m); border: 1px solid transparent; background: var(--panel-2); font-size: 16px; resize: vertical; color: var(--text); }
 .field input:focus, .field textarea:focus { outline: none; border-color: var(--accent); background: var(--surface); }
+.sheet-search { display: block; box-sizing: border-box; width: 100%; min-height: 48px; margin: 0 0 8px; padding: 12px 14px; border-radius: var(--r-m); border: 1px solid transparent; background: var(--panel-2); font-size: 16px; color: var(--text); }
+.sheet-search:focus { outline: none; border-color: var(--accent); background: var(--surface); }
 .btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; margin-top: 16px; border-radius: var(--r-m); background: var(--panel-2); font-size: 16px; font-weight: 650; }
 .btn.primary { background: var(--accent); color: var(--accent-text); }
 .btn + .btn { margin-top: 8px; }
