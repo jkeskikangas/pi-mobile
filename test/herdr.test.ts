@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -73,6 +73,23 @@ test("a new session opens a tab in the workspace already in that folder, else a 
 
 	await assert.rejects(spawnPi({ cwd: "relative/dir", spawnId: "x" }, fake), /absolute/);
 	await assert.rejects(spawnPi({ cwd: join(project, "missing"), spawnId: "x" }, fake), /not a folder/);
+});
+
+test("a new session gets a name herdr accepts, whatever the folder is called", async () => {
+	const names: string[] = [];
+	const fake = async (method: string, params: any): Promise<any> => {
+		if (method === "pane.list") return { panes: [] };
+		if (method === "workspace.create") return { root_pane: { pane_id: "w1:p1" } };
+		if (method === "agent.start") names.push(params.name);
+		return {};
+	};
+	for (const dir of ["MyProject", "My Project", "2026 notes", "a".repeat(40)]) {
+		const cwd = join(tmp(), dir);
+		mkdirSync(cwd);
+		await spawnPi({ cwd, spawnId: "x" }, fake);
+	}
+	for (const n of names) assert.match(n, /^[a-z][a-z0-9_-]{0,31}$/, n);
+	assert.match(names[0], /^myproject-/);
 });
 
 test("a pi loaded with -e passes the same extension to the sessions it starts", () => {

@@ -101,7 +101,9 @@ export async function spawnPi(req: SpawnRequest, call: typeof herdrCall = herdrC
 		? await call<{ root_pane: { pane_id: string } }>("tab.create", { workspace_id: home, cwd, env, label, focus: false })
 		: await call<{ root_pane: { pane_id: string } }>("workspace.create", { cwd, env, label, focus: false });
 	const paneId = created.root_pane.pane_id;
-	const name = `${label}-${randomId(3).toLowerCase().replace(/[^a-z0-9]/g, "x")}`;
+	// herdr agent names: lowercase letter first, then [a-z0-9_-], at most 32 characters.
+	const slug = label.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z]+/, "").slice(0, 24) || "pi";
+	const name = `${slug}-${randomId(3).toLowerCase().replace(/[^a-z0-9]/g, "x")}`;
 	// A leading dash would be read as a pi flag.
 	const raw = req.prompt?.trim();
 	const prompt = raw?.startsWith("-") ? ` ${raw}` : raw;
