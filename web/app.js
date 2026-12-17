@@ -1563,14 +1563,21 @@
 		toast(`${pins.has(agent) ? "Pinned" : "Unpinned"} ${name}`);
 		sessionsSheet();
 	}
-	/** Hold a row (or right-click) runs `onHold`; the trailing click is swallowed. */
+	/**
+	 * Hold a row (or right-click) runs `onHold`. One hold must toggle exactly once: Android fires a
+	 * native contextmenu after the hold timer, and the sheet rebuild puts a *new* row under the finger,
+	 * so the trailing contextmenu and click are swallowed globally by the last-hold timestamp.
+	 */
+	let lastHoldAt = 0;
 	function holdable(r, onHold) {
 		r.addEventListener("pointerdown", (e) => {
 			const x = e.clientX, y = e.clientY;
 			const timer = setTimeout(() => {
-				r.dataset.held = String(Date.now());
+				if (Date.now() - lastHoldAt < 1200) return; // a native contextmenu beat the timer: it already toggled
+				lastHoldAt = Date.now();
 				onHold();
 			}, 550);
+			r.__holdTimer = timer;
 			const move = (ev) => {
 				if (Math.abs(ev.clientX - x) + Math.abs(ev.clientY - y) > 14) clearTimeout(timer);
 			};
@@ -1586,11 +1593,11 @@
 		});
 		r.oncontextmenu = (e) => {
 			e.preventDefault();
+			clearTimeout(r.__holdTimer);
+			if (Date.now() - lastHoldAt < 500) return; // the echo of a hold; deliberate re-holds and desktop right-clicks still pass
+			lastHoldAt = Date.now();
 			onHold();
 		};
-	}
-	function held(r) {
-		return Date.now() - Number(r.dataset.held || 0) < 500;
 	}
 
 	function sessionsSheet() {
@@ -1618,7 +1625,7 @@
 				cls: a.agent === S.current ? "current" : "",
 				label: `${a.name}${where ? ` on ${where}` : ""}, ${pins.has(a.agent) ? "pinned, " : ""}hold to pin or unpin${a.task ? `: ${a.task}` : ""}`,
 				onclick: () => {
-					if (held(r)) return;
+					if (Date.now() - lastHoldAt < 700) return; // the click that ends a hold, on the rebuilt row too
 					closeSheet();
 					openAgent(a.agent);
 				},
