@@ -34,6 +34,8 @@ export interface AgentInfo {
 	spawn?: string;
 	/** When the current run started (ms epoch), for "Working · 0:42". */
 	since?: number;
+	/** Last activity (ms epoch): anything the session did or was asked to do; the phone sorts its list by it. */
+	activity?: number;
 }
 
 export type Block =

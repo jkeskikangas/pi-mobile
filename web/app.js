@@ -8,6 +8,7 @@
 	const DEVICE_KEY = "pi-mobile-device";
 	const AGENT_KEY = "pi-mobile-agent";
 	const MODE_KEY = "pi-mobile-mode";
+	const PINS_KEY = "pi-mobile-pins";
 
 	// ── storage ────────────────────────────────────────────────────────────────────
 	const store = {
@@ -1548,46 +1549,118 @@
 		return r;
 	}
 
+	/** Pinned sessions lead every list; this phone remembers them, keyed by agent. */
+	function getPins() {
+		const l = store.get(PINS_KEY);
+		return new Set(Array.isArray(l) ? l : []);
+	}
+	function togglePin(agent, name) {
+		const pins = getPins();
+		if (pins.has(agent)) pins.delete(agent);
+		else pins.add(agent);
+		store.set(PINS_KEY, [...pins]);
+		navigator.vibrate?.(30);
+		toast(`${pins.has(agent) ? "Pinned" : "Unpinned"} ${name}`);
+		sessionsSheet();
+	}
+	/** Hold a row (or right-click) runs `onHold`; the trailing click is swallowed. */
+	function holdable(r, onHold) {
+		r.addEventListener("pointerdown", (e) => {
+			const x = e.clientX, y = e.clientY;
+			const timer = setTimeout(() => {
+				r.dataset.held = String(Date.now());
+				onHold();
+			}, 550);
+			const move = (ev) => {
+				if (Math.abs(ev.clientX - x) + Math.abs(ev.clientY - y) > 14) clearTimeout(timer);
+			};
+			r.addEventListener("pointermove", move, { passive: true });
+			const done = () => {
+				clearTimeout(timer);
+				r.removeEventListener("pointermove", move);
+				r.removeEventListener("pointerup", done);
+				r.removeEventListener("pointercancel", done);
+			};
+			r.addEventListener("pointerup", done);
+			r.addEventListener("pointercancel", done);
+		});
+		r.oncontextmenu = (e) => {
+			e.preventDefault();
+			onHold();
+		};
+	}
+	function held(r) {
+		return Date.now() - Number(r.dataset.held || 0) < 500;
+	}
+
 	function sessionsSheet() {
-		const all = sortedAgents();
+		const pins = getPins();
+		const rank = (a) => (pins.has(a.agent) ? -1 : urgency(a));
+		const recent = (list) => [...list].sort((a, b) => rank(a) - rank(b) || (b.activity || 0) - (a.activity || 0));
+		const rowFor = (g, a) => {
+			const asks = [...(S.prompts.get(a.agent)?.values() || [])];
+			let extra;
+			if (asks.length) extra = el("span", "ask", asks[0].title);
+			else if (a.status === "waiting") extra = el("span", "ask", "Waiting for input in the terminal");
+			else if (a.last) extra = el("span", "last", a.last);
+			const trail = el("span", "");
+			trail.style.display = "contents";
+			if (asks.length) trail.appendChild(el("span", "badge", String(asks.length)));
+			if (pins.has(a.agent)) trail.appendChild(icon("pin", "pin on"));
+			trail.appendChild(a.agent === S.current ? icon("check", "check") : icon("chev-right", "trail"));
+			const where = several() ? machineName(a.agent) : "";
+			const r = row(g, {
+				lead: el("span", `lead dot ${a.status}`),
+				title: a.name,
+				sub: [where, a.task || shortPath(a.cwd)].filter(Boolean).join(" · "),
+				extra,
+				trail,
+				cls: a.agent === S.current ? "current" : "",
+				label: `${a.name}${where ? ` on ${where}` : ""}, ${pins.has(a.agent) ? "pinned, " : ""}hold to pin or unpin${a.task ? `: ${a.task}` : ""}`,
+				onclick: () => {
+					if (held(r)) return;
+					closeSheet();
+					openAgent(a.agent);
+				},
+			});
+			holdable(r, () => togglePin(a.agent, a.name));
+		};
 		openSheet(
 			(body) => {
+				const all = [...S.agents.values()].filter((a) => reachable(a.agent));
 				if (!all.length) body.appendChild(el("p", "note", "No pi session is shared right now. Run /remote in pi on your computer."));
-				const buckets = [
-					["Needs you", all.filter((a) => urgency(a) === 0)],
-					["Working", all.filter((a) => urgency(a) === 1)],
-					["Idle", all.filter((a) => urgency(a) === 2)],
-				];
-				for (const [name, list] of buckets) {
-					if (!list.length) continue;
-					section(body, name, list.length);
-					const g = group(body);
-					for (const a of list) {
-						const asks = [...(S.prompts.get(a.agent)?.values() || [])];
-						let extra;
-						if (asks.length) extra = el("span", "ask", asks[0].title);
-						else if (a.status === "waiting") extra = el("span", "ask", "Waiting for input in the terminal");
-						else if (a.last) extra = el("span", "last", a.last);
-						const trail = el("span", "");
-						trail.style.display = "contents";
-						if (asks.length) trail.appendChild(el("span", "badge", String(asks.length)));
-						trail.appendChild(a.agent === S.current ? icon("check", "check") : icon("chev-right", "trail"));
-						const where = several() ? machineName(a.agent) : "";
-						row(g, {
-							lead: el("span", `lead dot ${a.status}`),
-							title: a.name,
-							sub: [where, a.task || shortPath(a.cwd)].filter(Boolean).join(" · "),
-							extra,
-							trail,
-							cls: a.agent === S.current ? "current" : "",
-							label: `${a.name}${where ? ` on ${where}` : ""}, ${name.toLowerCase()}${a.task ? `: ${a.task}` : ""}`,
-							onclick: () => {
-								closeSheet();
-								openAgent(a.agent);
-							},
+				if (several()) {
+					// One section per computer, the most urgent/recent first; sessions inside it: pinned, urgency, recency.
+					const byMachine = new Map();
+					for (const a of all) {
+						const id = fleet.machineOf(a.agent);
+						if (!byMachine.has(id)) byMachine.set(id, []);
+						byMachine.get(id).push(a);
+					}
+					const best = (list, f) => list.reduce((m, a) => Math.max(m, f(a)), -Infinity);
+					[...byMachine.entries()]
+						.sort((x, y) => Math.min(...x[1].map(rank)) - Math.min(...y[1].map(rank)) || best(y[1], (a) => a.activity || 0) - best(x[1], (a) => a.activity || 0))
+						.forEach(([id, list]) => {
+							section(body, fleet.get(id)?.name || "Computer", list.length);
+							const g = group(body);
+							for (const a of recent(list)) rowFor(g, a);
 						});
+				} else {
+					const srt = recent(all);
+					const buckets = [
+						["Pinned", srt.filter((a) => pins.has(a.agent))],
+						["Needs you", srt.filter((a) => !pins.has(a.agent) && urgency(a) === 0)],
+						["Working", srt.filter((a) => !pins.has(a.agent) && urgency(a) === 1)],
+						["Idle", srt.filter((a) => !pins.has(a.agent) && urgency(a) === 2)],
+					];
+					for (const [name, list] of buckets) {
+						if (!list.length) continue;
+						section(body, name, list.length);
+						const g = group(body);
+						for (const a of list) rowFor(g, a);
 					}
 				}
+				if (all.length && !pins.size) body.appendChild(el("p", "note", "Hold a session to pin it to the top."));
 				// A computer that can't be reached says so, instead of its sessions silently vanishing.
 				const away = fleet.machines.filter((m) => m.state !== "online" && m.state !== "connecting");
 				if (away.length) {
@@ -1925,7 +1998,7 @@
 	}
 	function sortedAgents() {
 		// A computer that can't be reached is one "Offline" row, not a list of sessions that won't answer.
-		return [...S.agents.values()].filter((a) => reachable(a.agent)).sort((a, b) => urgency(a) - urgency(b));
+		return [...S.agents.values()].filter((a) => reachable(a.agent)).sort((a, b) => urgency(a) - urgency(b) || (b.activity || 0) - (a.activity || 0));
 	}
 
 	/** A pill for other sessions that are waiting on you; tap to go there. */

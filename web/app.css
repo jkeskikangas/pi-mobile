@@ -478,6 +478,8 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 .row .sub, .row .last { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .ask { font-size: 13px; color: var(--warn); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .trail { color: var(--muted); width: 18px; height: 18px; flex: none; }
+.row .pin { width: 16px; height: 16px; color: var(--muted); flex: none; margin-right: 2px; }
+.row .pin.on { color: var(--accent-ink); fill: currentColor; fill-opacity: 0.35; }
 .row .check { color: var(--accent-ink); width: 20px; height: 20px; stroke-width: 2.4; flex: none; }
 .row[aria-pressed="false"] .check { visibility: hidden; }
 .row.current { background: color-mix(in srgb, var(--accent) 6%, transparent); }

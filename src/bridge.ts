@@ -93,6 +93,8 @@ export class Bridge {
 	private streamTimer?: NodeJS.Timeout;
 	private tools = new Map<string, RunningTool>();
 	private runStartedAt = 0;
+	/** When this session last did anything; survives status changes so the phone can sort by recency. */
+	private lastActivity = Date.now();
 	private infoTimer?: NodeJS.Timeout;
 	private keyCounter = 0;
 	private readonly pi: ExtensionAPI;
@@ -176,6 +178,7 @@ export class Bridge {
 	private presencePending = false;
 
 	private emit(ev: AgentEvent): void {
+		this.lastActivity = Date.now();
 		this.link.send({ t: "ev", ev: { ...ev, n: eventCounter(true) } });
 	}
 
@@ -217,6 +220,7 @@ export class Bridge {
 			herdr: inHerdr() || undefined,
 			spawn: process.env.PI_MOBILE_SPAWN || undefined,
 			since: this.status === "working" && this.runStartedAt ? this.runStartedAt : undefined,
+			activity: this.lastActivity,
 		};
 	}
 
@@ -242,6 +246,7 @@ export class Bridge {
 
 	agentStart(): void {
 		this.status = "working";
+		this.lastActivity = Date.now();
 		this.runStartedAt = Date.now();
 		this.pushInfo();
 	}
