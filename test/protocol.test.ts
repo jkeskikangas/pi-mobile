@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { branchToItems, clip, findImage, findToolOutput, messageToItem, toolTitle } from "../src/protocol.ts";
+import { branchToItems, clip, findImage, findToolOutput, messageToItem, sessionDisplayName, toolTitle } from "../src/protocol.ts";
 
 test("assistant messages become text, thinking and tool blocks", () => {
 	const item = messageToItem(
@@ -100,4 +100,16 @@ test("toolTitle and clip", () => {
 	assert.equal(toolTitle("edit", { edits: [{ path: "a.ts" }, { path: "b.ts" }, { path: "a.ts" }] }), "a.ts, b.ts");
 	assert.deepEqual(clip("abc", 5), { text: "abc", truncated: false });
 	assert.deepEqual(clip("abcdef", 2), { text: "…\nef", truncated: true });
+});
+
+test("session titles shape like pi-dock bot cards", () => {
+	const bot = "/root/.pi/agent/bots/xops";
+	assert.equal(sessionDisplayName(bot, "X 日更运营"), "xops · X 日更运营", "bot 卡前缀形态");
+	assert.equal(sessionDisplayName(bot, ""), "xops", "bot 会话无标题只显 bot 名");
+	assert.equal(sessionDisplayName(bot, "xops"), "xops", "标题即 bot 名不双拼");
+	assert.equal(sessionDisplayName(bot, "xops · 已带前缀"), "xops · 已带前缀", "幂等：已带前缀不重复加");
+	assert.equal(sessionDisplayName(bot + "/", "改名"), "xops · 改名", "尾斜杠不影响");
+	assert.equal(sessionDisplayName("/root/.pi/agent/bots", "notes"), "notes", "bots 目录本身不是 bot");
+	assert.equal(sessionDisplayName("/root/proj", ""), "proj", "普通会话退回目录名");
+	assert.equal(sessionDisplayName("/root/proj", "千岛定价"), "千岛定价", "普通会话不加前缀");
 });

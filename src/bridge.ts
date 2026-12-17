@@ -1,7 +1,6 @@
 // The bridge runs inside one pi session: it publishes the session's activity to the hub,
 // serves snapshots, executes remote commands, and lets a phone answer extension dialogs.
 
-import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomId } from "./crypto.ts";
 import { actionKey, Once } from "./once.ts";
@@ -29,6 +28,7 @@ import {
 	type Item,
 	messageToItem,
 	type Prompt,
+	sessionDisplayName,
 	type Status,
 	toolTitle,
 } from "./protocol.ts";
@@ -203,7 +203,7 @@ export class Bridge {
 			agent: agentId(),
 			pid: process.pid,
 			sessionId: safe(() => sm.getSessionId()) ?? "",
-			name: safe(() => this.pi.getSessionName()) || basename(ctx.cwd) || ctx.cwd,
+			name: sessionDisplayName(ctx.cwd, safe(() => this.pi.getSessionName()) ?? ""),
 			task: firstUser.split("\n")[0].slice(0, 100) || undefined,
 			cwd: ctx.cwd,
 			model: model ? { provider: model.provider, id: model.id, name: model.name, reasoning: !!model.reasoning } : undefined,
