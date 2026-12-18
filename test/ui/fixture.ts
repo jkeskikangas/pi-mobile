@@ -369,6 +369,13 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 		for (const id of openDrafts) drafts.close({ id, how: "discard" });
 		openDrafts.clear();
 	}
+	if (cmd === "replace") {
+		// What /new does to the bridge: the old link closes (gone) and the same agent relinks (info) with a new session.
+		api.info = { ...api.info, sessionId: `s-${Date.now()}`, name: "api · replaced", last: undefined };
+		api.items = [];
+		api.link?.stop();
+		link(api, config, SECRET);
+	}
 	if (cmd === "box") await offerBox();
 	if (cmd === "box again") await offerBox("fx2");
 	if (cmd === "box off") boxOff();

@@ -64,6 +64,7 @@
 		prompts: new Map(), // agent -> Map(id -> prompt)
 		current: null,
 		view: null, // transcript state of the current agent
+		goneTimers: new Map(), // agent -> pending "gone"; a replacement (/new, /resume, /fork) cancels it
 		mode: store.get(MODE_KEY) || "steer",
 		commands: null,
 		attachments: [],
@@ -414,7 +415,18 @@
 		const agent = ev.agent;
 		window.PiVoice?.onEvent(ev);
 		if (ev.type === "info") {
+			const prev = S.agents.get(agent);
+			// A session replaced in the same terminal (/new, /resume, /fork) blinks: the old bridge closes
+			// (gone) and the same agent relinks a moment later (info). Cancel the pending gone first.
+			const pending = S.goneTimers.get(agent);
+			if (pending) {
+				clearTimeout(pending);
+				S.goneTimers.delete(agent);
+			}
 			S.agents.set(agent, ev.info);
+			// A replacement also swaps the transcript; the bridge's `reset` event may not survive the relink,
+			// so a changed sessionId on the session you are viewing is the reload signal.
+			if (prev && agent === S.current && prev.sessionId !== ev.info.sessionId) loadCurrent();
 			// A session this phone asked herdr to start has arrived: open it.
 			if (S.spawning && ev.info.spawn === S.spawning) {
 				S.spawning = null;
@@ -430,14 +442,22 @@
 			return;
 		}
 		if (ev.type === "gone") {
-			S.agents.delete(agent);
-			S.prompts.delete(agent);
-			if (agent === S.current) {
-				toast("That pi session stopped sharing", "warning");
-				S.current = pickAgent();
-				loadCurrent();
-			}
-			updateTitle();
+			// Hold it briefly: if the same agent relinks (a session replacement), this was not a real stop.
+			clearTimeout(S.goneTimers.get(agent));
+			S.goneTimers.set(
+				agent,
+				setTimeout(() => {
+					S.goneTimers.delete(agent);
+					S.agents.delete(agent);
+					S.prompts.delete(agent);
+					if (agent === S.current) {
+						toast("That pi session stopped sharing", "warning");
+						S.current = pickAgent();
+						loadCurrent();
+					}
+					updateTitle();
+				}, 2000),
+			);
 			return;
 		}
 		if (ev.type === "prompt" || ev.type === "prompt_end") {
