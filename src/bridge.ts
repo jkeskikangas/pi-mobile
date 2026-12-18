@@ -3,6 +3,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomId } from "./crypto.ts";
+import { saveUploads } from "./uploads.ts";
 import { actionKey, Once } from "./once.ts";
 
 /** Phone requests that change the session: run at most once per idempotency key. */
@@ -622,22 +623,30 @@ export class Bridge {
 					.filter((i: any) => typeof i?.data === "string" && /^image\/(png|jpeg|gif|webp)$/.test(i?.mimeType))
 					.map((i: any) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))
 			: [];
-		if (!text.trim() && !images.length) throw new Error("empty message");
+		const files = Array.isArray(p.files) ? p.files : [];
+		if (!text.trim() && !images.length && !files.length) throw new Error("empty message");
+		// Non-image files arrive base64'd; write them into the workspace so pi can open them with read.
+		let body = text;
+		if (files.length) {
+			const saved = saveUploads(this.ctx.cwd, files);
+			const note = `\n\n(pi-mobile attached ${saved.length} file${saved.length === 1 ? "" : "s"} in this workspace, open them with your read tool):\n${saved.map((f) => `- ${f}`).join("\n")}`;
+			body = text.trim() ? text + note : note.trimStart();
+		}
 		const compact = /^\/compact(?:\s+([\s\S]*))?$/.exec(text.trim());
-		if (compact && !images.length) {
+		if (compact && !images.length && !files.length) {
 			this.ctx.compact(compact[1] ? { customInstructions: compact[1] } : undefined);
 			return { ok: true, delivered: "command" };
 		}
-		if (text.trim() === "/new" && !images.length) {
+		if (text.trim() === "/new" && !images.length && !files.length) {
 			this.newSession();
 			return { ok: true, delivered: "command" };
 		}
-		if (text.trim() === "/resume" && !images.length) {
+		if (text.trim() === "/resume" && !images.length && !files.length) {
 			this.resumeSession();
 			return { ok: true, delivered: "command" };
 		}
-		const content = images.length ? [{ type: "text" as const, text }, ...images] : text;
-		const snippet = text.trim().split("\n")[0].slice(0, 60) || `${images.length} image(s)`;
+		const content = images.length ? [{ type: "text" as const, text: body }, ...images] : body;
+		const snippet = text.trim().split("\n")[0].slice(0, 60) || (files.length ? `${files.length} file(s)` : `${images.length} image(s)`);
 		originalNotify(this.ctx)?.(`From ${from}: ${snippet}`, "info");
 		if (this.ctx.isIdle()) {
 			this.pi.sendUserMessage(content, { expandPromptTemplates: true });

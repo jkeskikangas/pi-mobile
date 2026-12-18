@@ -67,6 +67,7 @@
 		mode: store.get(MODE_KEY) || "steer",
 		commands: null,
 		attachments: [],
+		files: [],
 		models: null,
 		push: { key: null, on: false },
 		offers: [], // machines offered by another of your computers, waiting for "Add"
@@ -1355,7 +1356,7 @@
 		const send = $("sendBtn");
 		const voice = $("voiceBtn");
 		const draft = !!window.PiDraft?.open();
-		const something = draft || !!($("input").value.trim() || S.attachments.length);
+		const something = draft || !!($("input").value.trim() || S.attachments.length || S.files.length);
 		// While a draft is open in the composer, Send sends the draft (web/draft.js).
 		send.classList.toggle("ready", draft ? window.PiDraft.canSend() : something);
 		const had = document.activeElement;
@@ -1378,8 +1379,8 @@
 		if (window.PiDraft?.open()) return window.PiDraft.send();
 		const input = $("input");
 		const text = input.value;
-		if (!text.trim() && !S.attachments.length) return;
-		if (!(await sendText(text, composerImages()))) return;
+		if (!text.trim() && !S.attachments.length && !S.files.length) return;
+		if (!(await sendText(text, composerImages(), S.current, composerFiles()))) return;
 		input.value = "";
 		clearAttachments();
 		autosize();
@@ -1388,17 +1389,20 @@
 
 	/** The images attached in the composer, as pi takes them (a draft sends them too). */
 	const composerImages = () => S.attachments.map((a) => ({ data: a.data, mimeType: a.mimeType }));
+	/** Non-image files, base64'd; the bridge writes them into the workspace and hands pi the paths. */
+	const composerFiles = () => S.files.map((f) => ({ name: f.name, data: f.data }));
 	function clearAttachments() {
 		S.attachments = [];
+		S.files = [];
 		renderAttachments();
 		updateSend();
 	}
 
 	/** Sends a message to pi (the composer's text, or a draft); true once pi has it, else an error toast. */
-	async function sendText(text, images = [], agent = S.current) {
+	async function sendText(text, images = [], agent = S.current, files = []) {
 		$("sendBtn").disabled = true;
 		try {
-			const r = await call("send", { text, images, mode: S.mode }, agent);
+			const r = await call("send", { text, images, files, mode: S.mode }, agent);
 			if (r.delivered === "steer") toast("Steering message queued");
 			else if (r.delivered === "followUp") toast("Follow-up queued");
 			else if (r.delivered === "command") toast("Command sent");
@@ -1414,14 +1418,27 @@
 	// ── attachments ────────────────────────────────────────────────────────────────
 	async function addFiles(files) {
 		for (const f of files) {
-			if (!f.type.startsWith("image/")) continue;
 			try {
-				S.attachments.push(await downscale(f));
+				if (f.type.startsWith("image/")) S.attachments.push(await downscale(f));
+				else S.files.push(await readFile(f));
 			} catch (e) {
-				toast(`Could not read image: ${e.message}`, "error");
+				toast(`Could not read ${f.name || "image"}: ${e.message}`, "error");
 			}
 		}
 		renderAttachments();
+	}
+
+	const MAX_UPLOAD = 8 * 1024 * 1024;
+	/** Read a non-image file into a base64 attachment the bridge will write into the workspace. */
+	function readFile(file) {
+		if (S.files.length >= 4) return Promise.reject(new Error("at most 4 files per message"));
+		if (file.size > MAX_UPLOAD) return Promise.reject(new Error("over 8 MB"));
+		return new Promise((resolve, reject) => {
+			const r = new FileReader();
+			r.onload = () => resolve({ name: file.name || "upload", size: file.size, data: String(r.result).split(",")[1] || "" });
+			r.onerror = () => reject(new Error("read failed"));
+			r.readAsDataURL(file);
+		});
 	}
 
 	function downscale(file, max = 1600) {
@@ -1464,9 +1481,32 @@
 				w.append(img, x);
 				return w;
 			}),
+			...S.files.map((f, i) => {
+				const w = el("div", "att-file");
+				const chip = el("span", "att-file-body");
+				chip.appendChild(icon("file", "sm"));
+				chip.appendChild(el("span", "att-file-name", f.name));
+				chip.appendChild(el("span", "att-file-size", size(f.size)));
+				const x = el("button", "att-file-x");
+				x.appendChild(icon("x"));
+				x.setAttribute("aria-label", `Remove file ${f.name}`);
+				x.onclick = () => {
+					S.files.splice(i, 1);
+					renderAttachments();
+				};
+				w.append(chip, x);
+				return w;
+			}),
 		);
-		box.hidden = !S.attachments.length;
+		box.hidden = !S.attachments.length && !S.files.length;
 		updateSend();
+	}
+	/** A byte count as a short human label for a file chip. */
+	function size(n) {
+		if (!Number.isFinite(n) || n < 0) return "";
+		if (n < 1024) return `${n} B`;
+		const mb = n / (1024 * 1024);
+		return mb >= 1 ? `${mb.toFixed(mb >= 10 ? 0 : 1)} MB` : `${Math.round(n / 1024)} KB`;
 	}
 
 	// ── slash command suggestions ──────────────────────────────────────────────────
@@ -2742,7 +2782,7 @@
 			}
 		});
 		input.addEventListener("paste", (e) => {
-			const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+			const files = [...(e.clipboardData?.files || [])];
 			if (files.length) {
 				e.preventDefault();
 				addFiles(files);
@@ -2878,6 +2918,7 @@
 		updateSend,
 		sendText,
 		images: composerImages,
+		files: composerFiles,
 		clearAttachments,
 		mdNode,
 		openSheet,
