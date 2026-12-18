@@ -1400,7 +1400,13 @@
 
 	/** Sends a message to pi (the composer's text, or a draft); true once pi has it, else an error toast. */
 	async function sendText(text, images = [], agent = S.current, files = []) {
-		$("sendBtn").disabled = true;
+		const btn = $("sendBtn");
+		btn.disabled = true;
+		// A file/image send can take seconds over the phone's network to the hub; spin the button so it reads as uploading, not frozen.
+		if (files.length || images.length) {
+			btn.classList.add("uploading");
+			if (files.length) toast(`Uploading ${files.length} file${files.length > 1 ? "s" : ""}…`);
+		}
 		try {
 			const r = await call("send", { text, images, files, mode: S.mode }, agent);
 			if (r.delivered === "steer") toast("Steering message queued");
@@ -1411,7 +1417,8 @@
 			toast(e.message, "error");
 			return false;
 		} finally {
-			$("sendBtn").disabled = !S.online;
+			btn.classList.remove("uploading");
+			btn.disabled = !S.online;
 		}
 	}
 

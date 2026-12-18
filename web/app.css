@@ -424,6 +424,10 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 .send .i { stroke-width: 2.4; width: 20px; height: 20px; }
 .send.ready { background: var(--accent); color: var(--accent-text); }
 .send:active { transform: scale(.94); }
+/* Sending files/images: the arrow yields to a spinner arc (currentColor, so both themes and the ready fill work). */
+.send.uploading { pointer-events: none; }
+.send.uploading .i { visibility: hidden; }
+.send.uploading::after { content: ""; position: absolute; inset: 10px; border-radius: 50%; border: 2.5px solid transparent; border-top-color: currentColor; border-right-color: currentColor; animation: spin .8s linear infinite; }
 /* Voice mode, where Send goes once there's something to send: the composer's primary button while it is empty. */
 .send.voice-go { background: var(--accent); color: var(--accent-text); }
 .send.voice-go .i { stroke-width: 2.2; }

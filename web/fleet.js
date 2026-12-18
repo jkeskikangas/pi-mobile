@@ -64,6 +64,12 @@
 			deps.onState?.(id);
 		}
 
+		/** A proxy in front of the hub can answer with non-JSON (a 413/502 HTML page); say so plainly rather than throwing a JSON parse error. */
+		async function parseBody(res) {
+			if (!((res.headers.get("content-type") || "").includes("json")))
+				throw new Error(res.status === 413 ? "that message is too large to upload here — send fewer or smaller files" : `the server replied HTTP ${res.status}`);
+			return res.json();
+		}
 		async function rpc(id, m, p) {
 			const mc = byId(id);
 			if (!mc) throw new Error("that computer is no longer in your list");
@@ -77,7 +83,7 @@
 				revoked(id, "This phone was removed from that computer");
 				throw new Unauthorized("this device is no longer paired");
 			}
-			const body = await res.json();
+			const body = await parseBody(res);
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
 			const out = deps.open(key, body.b);
 			if (out.e !== undefined) throw Object.assign(new Error(out.e), { answered: true });
@@ -92,7 +98,7 @@
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ d: entry.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
 			});
-			const body = await res.json();
+			const body = await parseBody(res);
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
 			const out = deps.open(key, body.b);
 			if (out.e !== undefined) throw new Error(out.e);
