@@ -510,9 +510,30 @@ export class Hub {
 		send(res, 404, { error: "not found" });
 	}
 
+	/**
+	 * web/ is read live from disk (cached by mtime), so editing the repo or updating the package reaches
+	 * phones on their next page load — a hub that runs for days must not serve a stale startup snapshot.
+	 */
+	private static webCache = new Map<string, { mtimeMs: number; buf: Buffer }>();
+	private webFile(file: string): Buffer | undefined {
+		if (!file.startsWith("/") || file.includes("..")) return undefined;
+		const src = file === "/nacl.js" ? NACL_JS : join(WEB_DIR, file);
+		try {
+			const st = statSync(src);
+			if (!st.isFile()) return undefined;
+			const hit = Hub.webCache.get(file);
+			if (hit && hit.mtimeMs === st.mtimeMs) return hit.buf;
+			const buf = readFileSync(src);
+			Hub.webCache.set(file, { mtimeMs: st.mtimeMs, buf });
+			return buf;
+		} catch {
+			return undefined;
+		}
+	}
+
 	private serveStatic(path: string, res: ServerResponse): void {
 		const file = path === "/" ? "/index.html" : normalize(path).replace(/\\/g, "/");
-		const body = (this.opts.web ?? moduleSnapshot)?.get(file);
+		const body = this.opts.web?.get(file) ?? this.webFile(file) ?? moduleSnapshot?.get(file);
 		if (!body) return send(res, 404, { error: "not found" });
 		res.writeHead(200, {
 			"content-type": MIME[extname(file)] ?? "application/octet-stream",
