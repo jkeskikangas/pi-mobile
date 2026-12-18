@@ -156,6 +156,7 @@ The helpers are in `web/app.js`. `voice.js` gets them through `window.PiMobile`.
 ## 5. Patterns
 
 - **What needs you comes first.** An open question is pi's question card above the composer, with nothing over it. Another session's question shows as the attention bar. The session list is grouped Needs you → Working → Idle, most recent activity first inside each group; with several computers it groups by computer instead (busiest computer first), and Offline computers list below as one row each.
+- **The screen stays lit while you watch.** Wake Lock is held whenever the page is visible, on by default; **⋯ → Screen → Let the screen sleep** turns it off per phone (`pi-mobile-awake`). Browsers without Wake Lock show no row; the lock is re-asked every time the page becomes visible again.
 - **Pinning.** Hold a session row (right-click with a mouse) to pin it: pinned rows lead their group with a filled `pin` icon, persist per phone under `pi-mobile-pins`, and re-holding unpins. The sheet shows a one-line note until the first pin.
 - **Choosing.**
   - Two modes: `.seg`.

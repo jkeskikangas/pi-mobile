@@ -9,6 +9,7 @@
 	const AGENT_KEY = "pi-mobile-agent";
 	const MODE_KEY = "pi-mobile-mode";
 	const PINS_KEY = "pi-mobile-pins";
+	const AWAKE_KEY = "pi-mobile-awake";
 
 	// ── storage ────────────────────────────────────────────────────────────────────
 	const store = {
@@ -204,7 +205,37 @@
 	document.addEventListener("visibilitychange", () => {
 		if (document.visibilityState === "visible") fleet.watch(Date.now(), true);
 		if (document.visibilityState === "visible") refreshNativePush();
+		if (document.visibilityState === "visible") requestAwake();
 	});
+
+	// ── screen awake ──
+	// Watching pi work means hands-free reading: the screen stays lit while the page is visible,
+	// on by default, one switch in the menu. The browser drops the lock when the page hides or the
+	// screen goes off, so re-ask on every return to visible. Browsers without Wake Lock show no switch.
+	let wakeSentinel = null;
+	const awakeSupported = () => "wakeLock" in navigator;
+	const awakeOn = () => store.get(AWAKE_KEY) !== false;
+	async function requestAwake() {
+		if (!awakeSupported() || !awakeOn() || document.visibilityState !== "visible" || wakeSentinel) return;
+		try {
+			wakeSentinel = await navigator.wakeLock.request("screen");
+			wakeSentinel.addEventListener("release", () => (wakeSentinel = null));
+		} catch {
+			wakeSentinel = null;
+		}
+	}
+	async function releaseAwake() {
+		const s = wakeSentinel;
+		wakeSentinel = null;
+		if (s) await s.release().catch(() => {});
+	}
+	async function setAwake(on) {
+		store.set(AWAKE_KEY, on);
+		if (on) await requestAwake();
+		else await releaseAwake();
+		toast(on ? "The screen will stay awake while pi mobile is open" : "The screen can sleep again");
+	}
+	requestAwake();
 
 	function onMachineEvent(id, ev) {
 		if (ev.type === "machine_offer") return offerMachine(id, ev.offer);
@@ -1573,7 +1604,7 @@
 		r.addEventListener("pointerdown", (e) => {
 			const x = e.clientX, y = e.clientY;
 			const timer = setTimeout(() => {
-				if (Date.now() - lastHoldAt < 1200) return; // a native contextmenu beat the timer: it already toggled
+				if (Date.now() - lastHoldAt < 500) return; // a native contextmenu beat the timer: it already toggled
 				lastHoldAt = Date.now();
 				onHold();
 			}, 550);
@@ -1853,6 +1884,18 @@
 				"",
 				"refresh",
 			);
+			if (awakeSupported()) {
+				section(body, "Screen");
+				g = group(body);
+				if (awakeOn()) add("Let the screen sleep", () => {
+					closeSheet();
+					setAwake(false);
+				}, "", "bolt", "The page keeps the screen lit while it is open");
+				else add("Keep the screen awake", () => {
+					closeSheet();
+					setAwake(true);
+				}, "", "bolt", "No dimming or locking while you watch pi");
+			}
 			section(body, "Notifications");
 			if (window.PiNative) {
 				// The app's own notifications (APNs, native/ios/BRIDGE.md `push.*`): the permission is asked on this tap.
