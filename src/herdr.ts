@@ -1,6 +1,7 @@
 // Optional herdr integration. Everything here is a no-op unless pi runs inside herdr
 // (HERDR_ENV=1 with a socket), so pi-mobile never depends on herdr.
 
+import { execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, isAbsolute, resolve } from "node:path";
@@ -9,7 +10,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { randomId } from "./crypto.ts";
 
 export function inHerdr(env = process.env): boolean {
-	return env.HERDR_ENV === "1" && !!env.HERDR_SOCKET_PATH;
+	return env.HERDR_ENV === "1" && (!!env.HERDR_SOCKET_PATH || (!!env.HC_TERMINAL_ID && !!env.HC_TERMINAL_SOCKET));
 }
 
 /** One request over herdr's socket API (newline-delimited JSON). */
@@ -95,6 +96,13 @@ export async function spawnPi(req: SpawnRequest, call: typeof herdrCall = herdrC
 
 	const env = { PI_MOBILE_SPAWN: req.spawnId };
 	const label = basename(cwd) || cwd;
+	if (!process.env.HERDR_SOCKET_PATH && process.env.HC_TERMINAL_ID) {
+		const name = `${label}-${randomId(3).toLowerCase()}`;
+		const prompt = req.prompt?.trim();
+		const argv = [process.platform === "win32" ? "env" : "/usr/bin/env", `PI_MOBILE_SPAWN=${req.spawnId}`, "pi", ...extensionArgs(), ...(prompt ? [prompt.startsWith("-") ? ` ${prompt}` : prompt] : []), "--remote"];
+		const out = JSON.parse(execFileSync("herdr-app", ["do", "space.new", JSON.stringify({ name: label, tab: name, folder: cwd, argv, focus: false })], { encoding: "utf8", timeout: 15_000 }));
+		return { name, paneId: out.terminal ?? out.pane ?? "" };
+	}
 	const panes = (await call<{ panes: { cwd?: string | null; workspace_id: string }[] }>("pane.list", {})).panes ?? [];
 	const home = panes.find((p) => p.cwd === cwd)?.workspace_id;
 	const created = home
