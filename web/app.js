@@ -345,19 +345,18 @@
 		return savedAgent() || (S.restoring ? null : sortedAgents()[0]?.agent || null);
 	}
 
-	/** A refresh whose session hasn't shown up yet. Give up once every machine has answered, or shortly after. */
+	/** A refresh whose session hasn't shown up. One wait, then fall back to whichever session is here. */
 	function armRestore() {
-		clearTimeout(S.restoreTimer);
-		const pending = fleet.machines.some((m) => m.state !== "online" && m.state !== "revoked");
+		if (S.restoreTimer) return;
 		S.restoreTimer = setTimeout(() => {
+			S.restoreTimer = null;
 			if (!S.restoring) return;
-			if (pending && fleet.machines.some((m) => m.state !== "online" && m.state !== "revoked")) return armRestore();
 			S.restoring = false;
 			if (!S.agents.has(S.current)) {
 				S.current = sortedAgents()[0]?.agent || null;
 				loadCurrent();
 			}
-		}, 2500);
+		}, 5000);
 	}
 
 	// ── transcript model ───────────────────────────────────────────────────────────
@@ -2957,6 +2956,7 @@
 		if (!S.device) return unpaired();
 		showEmpty(`<span class="spinner" aria-hidden="true"></span><p>Connecting to ${esc(several() ? "your computers" : S.device.host || "your computer")}…</p>`);
 		S.current = store.get(AGENT_KEY);
+		if (S.restoring) armRestore();
 		setHeader();
 		fleet.start();
 	}
