@@ -7,6 +7,7 @@
 	const $ = (id) => document.getElementById(id);
 	const DEVICE_KEY = "pi-mobile-device";
 	const AGENT_KEY = "pi-mobile-agent";
+	const AGENT_MACHINE_KEY = "pi-mobile-agent-machine";
 	const MODE_KEY = "pi-mobile-mode";
 	const PINS_KEY = "pi-mobile-pins";
 	const AWAKE_KEY = "pi-mobile-awake";
@@ -65,6 +66,7 @@
 		current: null,
 		view: null, // transcript state of the current agent
 		goneTimers: new Map(), // agent -> pending "gone"; a replacement (/new, /resume, /fork) cancels it
+		restoring: !!store.get(AGENT_KEY), // a refresh is waiting for the session it had open
 		mode: store.get(MODE_KEY) || "steer",
 		commands: null,
 		attachments: [],
@@ -282,6 +284,12 @@
 		} else setHeader();
 	}
 
+	/** The session this phone last had open, if it can still come back. */
+	function savedAgent() {
+		const saved = store.get(AGENT_KEY);
+		return saved && S.agents.has(saved) ? saved : null;
+	}
+
 	/** A machine said hello (first connect, or after a gap it couldn't replay): take its sessions fresh. */
 	async function resync(id) {
 		try {
@@ -308,9 +316,20 @@
 			// Every machine notifies on its own: give one that doesn't know this phone's subscription.
 			S.pushKeys.set(id, hub.pushKey);
 			if (S.push.on && (!hub.pushOn || hub.pushKey !== S.push.key)) shareSubscription(id);
+			// This machine's snapshot is its full list. Forget the remembered session only when the
+			// machine it was on says so — another machine connecting first must not take the page.
+			const saved = store.get(AGENT_KEY);
+			const home = store.get(AGENT_MACHINE_KEY);
+			if (saved && mine.has(saved)) S.restoring = false;
+			else if (saved && home === id) {
+				store.set(AGENT_KEY, null);
+				store.set(AGENT_MACHINE_KEY, null);
+				S.restoring = false;
+			}
 			if (!S.agents.has(S.current)) S.current = pickAgent();
+			if (S.restoring) armRestore();
 			maybeOnboard();
-			if (!S.current || fleet.machineOf(S.current) === id || !S.view) await loadCurrent();
+			if (S.current && S.agents.has(S.current) && (fleet.machineOf(S.current) === id || !S.view)) await loadCurrent();
 			else {
 				setHeader();
 				updateTitle();
@@ -323,9 +342,22 @@
 	}
 
 	function pickAgent() {
-		const saved = store.get(AGENT_KEY);
-		if (saved && S.agents.has(saved)) return saved;
-		return sortedAgents()[0]?.agent || null;
+		return savedAgent() || (S.restoring ? null : sortedAgents()[0]?.agent || null);
+	}
+
+	/** A refresh whose session hasn't shown up yet. Give up once every machine has answered, or shortly after. */
+	function armRestore() {
+		clearTimeout(S.restoreTimer);
+		const pending = fleet.machines.some((m) => m.state !== "online" && m.state !== "revoked");
+		S.restoreTimer = setTimeout(() => {
+			if (!S.restoring) return;
+			if (pending && fleet.machines.some((m) => m.state !== "online" && m.state !== "revoked")) return armRestore();
+			S.restoring = false;
+			if (!S.agents.has(S.current)) {
+				S.current = sortedAgents()[0]?.agent || null;
+				loadCurrent();
+			}
+		}, 2500);
 	}
 
 	// ── transcript model ───────────────────────────────────────────────────────────
@@ -350,6 +382,7 @@
 		}
 		showEmpty("");
 		store.set(AGENT_KEY, agent);
+		store.set(AGENT_MACHINE_KEY, fleet.machineOf(agent) || null);
 		// Inside the app: "Start voice" from Siri or Control Center opens this session next.
 		toNative({ type: "focus", agent, machine: fleet.machineOf(agent) || "", name: S.agents.get(agent)?.name || "" });
 		const view = newView(agent);
@@ -450,10 +483,13 @@
 					S.goneTimers.delete(agent);
 					S.agents.delete(agent);
 					S.prompts.delete(agent);
-					if (agent === S.current) {
-						toast("That pi session stopped sharing", "warning");
-						S.current = pickAgent();
-						loadCurrent();
+					if (agent === S.current || agent === store.get(AGENT_KEY)) {
+						if (agent === store.get(AGENT_KEY)) store.set(AGENT_KEY, null);
+						if (agent === S.current) {
+							toast("That pi session stopped sharing", "warning");
+							S.current = pickAgent();
+							loadCurrent();
+						}
 					}
 					updateTitle();
 				}, 2000),
@@ -1226,7 +1262,7 @@
 		const others = sortedAgents().filter((a) => a.agent !== S.current && urgency(a) === 0).length;
 		$("top").classList.toggle("bare", !S.device);
 		if (!info) {
-			$("sessionName").textContent = S.device ? (S.agents.size ? "Choose a session" : "pi mobile") : "pi mobile";
+			$("sessionName").textContent = S.restoring ? "Opening your last session…" : S.device ? (S.agents.size ? "Choose a session" : "pi mobile") : "pi mobile";
 			const sub = $("sessionSub");
 			sub.textContent = several() ? `${fleet.machines.length} computers` : S.device?.host || "";
 			sub.className = "session-sub";

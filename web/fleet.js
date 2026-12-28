@@ -212,10 +212,9 @@
 					continue;
 				}
 				if (ev.seq) c.seq = Math.max(c.seq, ev.seq);
-				if (ev.agent) {
-					if (ev.type === "gone") agentMachine.delete(ev.agent);
-					else if (ev.type === "info") agentMachine.set(ev.agent, id);
-				}
+				// A gone is provisional (the app holds it ~2s: a /new relinks). Keep the machine mapping until
+				// the app drops the session, so a reconnect can tell "late" from "belongs to another computer".
+				if (ev.agent && ev.type !== "gone") agentMachine.set(ev.agent, id);
 				deps.onEvent?.(id, ev);
 			}
 		}
