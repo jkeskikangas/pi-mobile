@@ -23,7 +23,7 @@ No server to install, no account, no third-party relay, no app store. It all run
 ## Install
 
 ```bash
-pi install npm:pi-mobile
+pi install npm:@nephen/pi-mobile
 ```
 
 From a checkout: `pi install /path/to/pi-mobile` (after `npm install`), or try it once with `pi -e ./src/index.ts --remote`.
