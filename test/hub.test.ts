@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { MAX_RECORDING } from "pi-speech/phone-drafts";
+import { randomKey, seal } from "../src/crypto.ts";
 import { Hub, MAX_BODY } from "../src/hub.ts";
 import { HubLink, closeProcessHub, processHub } from "../src/link.ts";
 import { type AgentInfo, PROTOCOL } from "../src/protocol.ts";
@@ -68,10 +69,20 @@ test("pairing, encrypted rpc, routing to the linked pi, and streaming with repla
 		await assert.rejects(phone.rpc("agent", { agent: "A", m: "fail" }), /boom/);
 		await assert.rejects(phone.rpc("agent", { agent: "nope", m: "x" }), /no longer connected/);
 
-		// A captured request cannot be replayed.
+		// A captured request cannot be replayed. Late or twice is 409, not 401: the phone is still paired and seals a fresh one.
 		const body = phone.body("hub");
 		assert.equal((await phone.raw(body)).status, 200);
-		assert.equal((await phone.raw(body)).status, 401);
+		const again = await phone.raw(body);
+		assert.equal(again.status, 409);
+		assert.deepEqual(await again.json(), { error: "stale request" });
+		const late = JSON.stringify({ d: phone.d, b: seal(phone.key, { t: Date.now() - 11 * 60_000, m: "hub" }) });
+		assert.equal((await phone.raw(late)).status, 409, "sealed 11 minutes ago");
+		const lateStream = seal(phone.key, { t: Date.now() - 11 * 60_000 });
+		assert.equal((await fetch(`${phone.base}/api/stream?d=${phone.d}&b=${lateStream}`)).status, 409);
+		const forged = JSON.stringify({ d: phone.d, b: seal(randomKey(), { t: Date.now(), m: "hub" }) });
+		assert.equal((await phone.raw(forged)).status, 401, "another key is not this device");
+		assert.equal((await phone.raw(JSON.stringify({ d: "nobody", b: seal(phone.key, { t: Date.now(), m: "hub" }) }))).status, 401);
+		assert.ok(await phone.rpc("hub"), "still paired after all that");
 
 		const hello = await phone.stream(undefined, "A");
 		assert.equal(hello.resync, true);

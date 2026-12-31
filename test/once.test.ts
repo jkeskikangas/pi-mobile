@@ -67,12 +67,12 @@ test("a captured request to a session can't be replayed after the hub moves to a
 		await phone.pair(hub.createPairing().links[0].url, "iphone");
 		const captured = phone.body("agent", { agent: "A", m: "send", p: { text: "deploy" } });
 		assert.equal((await phone.raw(captured)).status, 200);
-		assert.equal((await phone.raw(captured)).status, 401);
+		assert.equal((await phone.raw(captured)).status, 409);
 		hub.close();
 		await until(() => !link.linked);
 		hub = await start(); // the next pi process takes over the hub
 		await until(() => link.linked, 10_000);
-		assert.equal((await phone.raw(captured)).status, 401, "replay after the move is refused");
+		assert.equal((await phone.raw(captured)).status, 409, "replay after the move is refused");
 		assert.deepEqual(sent, ["deploy"]);
 	} finally {
 		link.stop();
