@@ -271,6 +271,41 @@ async function session(theme, width, flow) {
 				await shot("12-new-session");
 				await closeSheet();
 			});
+			// Back (Android's edge swipe, the browser's Back) closes the sheet instead of leaving the app; a sheet closed
+			// any other way gives its history entry back, so the next Back leaves at once.
+			await step("back", async () => {
+				await sleep(300);
+				const at = () => page.evaluate(() => ({ url: location.pathname, sheet: !document.querySelector("#sheet").hidden, len: history.length, depth: history.state?.piLayers ?? 0 }));
+				const back = async () => {
+					await page.goBack({ timeout: 3000 }).catch(() => {});
+					await sleep(400);
+				};
+				const start = await at();
+				await tap("#sessionBtn");
+				await sleep(200);
+				const open = await at();
+				await back();
+				const sessions = await at();
+				// A sheet opened from another (the menu's Model, Sessions' New session) is still one sheet: one Back.
+				await tap("#menuBtn");
+				await tap(".sheet-panel .row", "Reload transcript");
+				await tap("#sessionBtn");
+				await tap(".sheet-panel .btn", "New session");
+				await sleep(200);
+				await back();
+				const replaced = await at();
+				for (let i = 0; i < 3; i++) {
+					await tap("#menuBtn");
+					await tap(".sheet-close");
+				}
+				await sleep(300);
+				const closed = await at();
+				const out = { start, open, sessions, replaced, closed };
+				report.checks[`${tag} back closes the sheet`] = out;
+				const inApp = (s) => s.url === start.url && !s.sheet && s.depth === 0;
+				if (!open.sheet || open.depth !== 1 || !inApp(sessions) || !inApp(replaced) || !inApp(closed) || closed.len > start.len + 1)
+					throw new Error(`back: ${JSON.stringify(out)}`);
+			});
 			await step("slash", async () => {
 				await page.type("#input", "/");
 				await sleep(400);
@@ -470,6 +505,24 @@ async function session(theme, width, flow) {
 				await page.mouse.up();
 				await sleep(400);
 				report.checks[`${tag} push to talk`] = { held, released: await state() };
+			});
+			// Back in voice mode: its settings sheet first, then voice mode itself, as Escape does; the app stays.
+			await step("back in voice mode", async () => {
+				const at = () => page.evaluate(() => ({ url: location.pathname, voice: !document.querySelector("#voice").hidden, sheet: !document.querySelector("#sheet").hidden, depth: history.state?.piLayers ?? 0 }));
+				const back = async () => {
+					await page.goBack({ timeout: 3000 }).catch(() => {});
+					await sleep(500);
+				};
+				await tap("#vSettings");
+				const settings = await at();
+				await back();
+				const voice = await at();
+				await back();
+				const app = await at();
+				const out = { settings, voice, app };
+				report.checks[`${tag} back in voice mode`] = out;
+				if (!settings.sheet || settings.depth !== 2 || voice.sheet || !voice.voice || voice.depth !== 1 || app.voice || app.sheet || app.depth !== 0 || app.url !== settings.url)
+					throw new Error(`back in voice mode: ${JSON.stringify(out)}`);
 			});
 		}
 

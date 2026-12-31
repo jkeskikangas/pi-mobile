@@ -704,6 +704,8 @@
 
 		// ── lifecycle ──
 		async open() {
+			// Back ends voice mode, as Escape and End do.
+			app().pushLayer?.("voice", () => $("vEnd").click());
 			$("voice").hidden = false;
 			document.body.classList.add("voice-on");
 			this.render();
@@ -778,6 +780,7 @@
 			} catch {}
 			if (navigator.mediaSession) for (const a of ["play", "pause", "togglemicrophone"]) try { navigator.mediaSession.setActionHandler(a, null); } catch {}
 			document.removeEventListener("visibilitychange", this.onVisible);
+			app().dropLayer?.("voice");
 			$("voice").hidden = true;
 			document.body.classList.remove("voice-on");
 		}
