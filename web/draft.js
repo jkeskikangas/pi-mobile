@@ -332,7 +332,7 @@
 		const d = D;
 		const md = markdown();
 		if (!md.trim()) return setUi(d.ui, "The draft is empty. Keep as text closes it.");
-		if (!(await app().sendText(md, app().images(), app().S.current))) return;
+		if (!(await app().sendText(md, app().images(), app().S.current, app().files()))) return;
 		app().clearAttachments();
 		if (D === d) close("sent");
 	}

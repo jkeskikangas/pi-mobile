@@ -64,6 +64,12 @@
 			deps.onState?.(id);
 		}
 
+		/** A proxy in front of the hub can answer with non-JSON (a 413/502 HTML page); say so plainly rather than throwing a JSON parse error. */
+		async function parseBody(res) {
+			if (!((res.headers.get("content-type") || "").includes("json")))
+				throw new Error(res.status === 413 ? "that message is too large to upload here — send fewer or smaller files" : `the server replied HTTP ${res.status}`);
+			return res.json();
+		}
 		async function rpc(id, m, p) {
 			const mc = byId(id);
 			if (!mc) throw new Error("that computer is no longer in your list");
@@ -77,7 +83,7 @@
 				revoked(id, "This phone was removed from that computer");
 				throw new Unauthorized("this device is no longer paired");
 			}
-			const body = await res.json();
+			const body = await parseBody(res);
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
 			const out = deps.open(key, body.b);
 			if (out.e !== undefined) throw Object.assign(new Error(out.e), { answered: true });
@@ -92,7 +98,7 @@
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ d: entry.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
 			});
-			const body = await res.json();
+			const body = await parseBody(res);
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
 			const out = deps.open(key, body.b);
 			if (out.e !== undefined) throw new Error(out.e);
@@ -206,10 +212,9 @@
 					continue;
 				}
 				if (ev.seq) c.seq = Math.max(c.seq, ev.seq);
-				if (ev.agent) {
-					if (ev.type === "gone") agentMachine.delete(ev.agent);
-					else if (ev.type === "info") agentMachine.set(ev.agent, id);
-				}
+				// A gone is provisional (the app holds it ~2s: a /new relinks). Keep the machine mapping until
+				// the app drops the session, so a reconnect can tell "late" from "belongs to another computer".
+				if (ev.agent && ev.type !== "gone") agentMachine.set(ev.agent, id);
 				deps.onEvent?.(id, ev);
 			}
 		}
@@ -324,7 +329,7 @@
 	}
 	const pick = (c) => ({ state: c.state, error: c.error });
 	/** Phone actions that change a session: each carries an idempotency key (issue #1). */
-	const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "spawn"]);
+	const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "new", "resume", "spawn"]);
 	/** Pi remembers a key for 15 minutes; the phone reuses one for 10. */
 	const ACTION_KEY_MS = 10 * 60_000;
 	function actionKey() {

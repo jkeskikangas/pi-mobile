@@ -7,7 +7,10 @@
 	const $ = (id) => document.getElementById(id);
 	const DEVICE_KEY = "pi-mobile-device";
 	const AGENT_KEY = "pi-mobile-agent";
+	const AGENT_MACHINE_KEY = "pi-mobile-agent-machine";
 	const MODE_KEY = "pi-mobile-mode";
+	const PINS_KEY = "pi-mobile-pins";
+	const AWAKE_KEY = "pi-mobile-awake";
 
 	// ── storage ────────────────────────────────────────────────────────────────────
 	const store = {
@@ -62,9 +65,12 @@
 		prompts: new Map(), // agent -> Map(id -> prompt)
 		current: null,
 		view: null, // transcript state of the current agent
+		goneTimers: new Map(), // agent -> pending "gone"; a replacement (/new, /resume, /fork) cancels it
+		restoring: !!store.get(AGENT_KEY), // a refresh is waiting for the session it had open
 		mode: store.get(MODE_KEY) || "steer",
 		commands: null,
 		attachments: [],
+		files: [],
 		models: null,
 		push: { key: null, on: false },
 		offers: [], // machines offered by another of your computers, waiting for "Add"
@@ -203,7 +209,37 @@
 	document.addEventListener("visibilitychange", () => {
 		if (document.visibilityState === "visible") fleet.watch(Date.now(), true);
 		if (document.visibilityState === "visible") refreshNativePush();
+		if (document.visibilityState === "visible") requestAwake();
 	});
+
+	// ── screen awake ──
+	// Watching pi work means hands-free reading: the screen stays lit while the page is visible,
+	// on by default, one switch in the menu. The browser drops the lock when the page hides or the
+	// screen goes off, so re-ask on every return to visible. Browsers without Wake Lock show no switch.
+	let wakeSentinel = null;
+	const awakeSupported = () => "wakeLock" in navigator;
+	const awakeOn = () => store.get(AWAKE_KEY) !== false;
+	async function requestAwake() {
+		if (!awakeSupported() || !awakeOn() || document.visibilityState !== "visible" || wakeSentinel) return;
+		try {
+			wakeSentinel = await navigator.wakeLock.request("screen");
+			wakeSentinel.addEventListener("release", () => (wakeSentinel = null));
+		} catch {
+			wakeSentinel = null;
+		}
+	}
+	async function releaseAwake() {
+		const s = wakeSentinel;
+		wakeSentinel = null;
+		if (s) await s.release().catch(() => {});
+	}
+	async function setAwake(on) {
+		store.set(AWAKE_KEY, on);
+		if (on) await requestAwake();
+		else await releaseAwake();
+		toast(on ? "The screen will stay awake while pi mobile is open" : "The screen can sleep again");
+	}
+	requestAwake();
 
 	function onMachineEvent(id, ev) {
 		if (ev.type === "machine_offer") return offerMachine(id, ev.offer);
@@ -248,6 +284,12 @@
 		} else setHeader();
 	}
 
+	/** The session this phone last had open, if it can still come back. */
+	function savedAgent() {
+		const saved = store.get(AGENT_KEY);
+		return saved && S.agents.has(saved) ? saved : null;
+	}
+
 	/** A machine said hello (first connect, or after a gap it couldn't replay): take its sessions fresh. */
 	async function resync(id) {
 		try {
@@ -274,9 +316,20 @@
 			// Every machine notifies on its own: give one that doesn't know this phone's subscription.
 			S.pushKeys.set(id, hub.pushKey);
 			if (S.push.on && (!hub.pushOn || hub.pushKey !== S.push.key)) shareSubscription(id);
+			// This machine's snapshot is its full list. Forget the remembered session only when the
+			// machine it was on says so — another machine connecting first must not take the page.
+			const saved = store.get(AGENT_KEY);
+			const home = store.get(AGENT_MACHINE_KEY);
+			if (saved && mine.has(saved)) S.restoring = false;
+			else if (saved && home === id) {
+				store.set(AGENT_KEY, null);
+				store.set(AGENT_MACHINE_KEY, null);
+				S.restoring = false;
+			}
 			if (!S.agents.has(S.current)) S.current = pickAgent();
+			if (S.restoring) armRestore();
 			maybeOnboard();
-			if (!S.current || fleet.machineOf(S.current) === id || !S.view) await loadCurrent();
+			if (S.current && S.agents.has(S.current) && (fleet.machineOf(S.current) === id || !S.view)) await loadCurrent();
 			else {
 				setHeader();
 				updateTitle();
@@ -289,9 +342,21 @@
 	}
 
 	function pickAgent() {
-		const saved = store.get(AGENT_KEY);
-		if (saved && S.agents.has(saved)) return saved;
-		return sortedAgents()[0]?.agent || null;
+		return savedAgent() || (S.restoring ? null : sortedAgents()[0]?.agent || null);
+	}
+
+	/** A refresh whose session hasn't shown up. One wait, then fall back to whichever session is here. */
+	function armRestore() {
+		if (S.restoreTimer) return;
+		S.restoreTimer = setTimeout(() => {
+			S.restoreTimer = null;
+			if (!S.restoring) return;
+			S.restoring = false;
+			if (!S.agents.has(S.current)) {
+				S.current = sortedAgents()[0]?.agent || null;
+				loadCurrent();
+			}
+		}, 5000);
 	}
 
 	// ── transcript model ───────────────────────────────────────────────────────────
@@ -316,6 +381,7 @@
 		}
 		showEmpty("");
 		store.set(AGENT_KEY, agent);
+		store.set(AGENT_MACHINE_KEY, fleet.machineOf(agent) || null);
 		// Inside the app: "Start voice" from Siri or Control Center opens this session next.
 		toNative({ type: "focus", agent, machine: fleet.machineOf(agent) || "", name: S.agents.get(agent)?.name || "" });
 		const view = newView(agent);
@@ -381,7 +447,18 @@
 		const agent = ev.agent;
 		window.PiVoice?.onEvent(ev);
 		if (ev.type === "info") {
+			const prev = S.agents.get(agent);
+			// A session replaced in the same terminal (/new, /resume, /fork) blinks: the old bridge closes
+			// (gone) and the same agent relinks a moment later (info). Cancel the pending gone first.
+			const pending = S.goneTimers.get(agent);
+			if (pending) {
+				clearTimeout(pending);
+				S.goneTimers.delete(agent);
+			}
 			S.agents.set(agent, ev.info);
+			// A replacement also swaps the transcript; the bridge's `reset` event may not survive the relink,
+			// so a changed sessionId on the session you are viewing is the reload signal.
+			if (prev && agent === S.current && prev.sessionId !== ev.info.sessionId) loadCurrent();
 			// A session this phone asked herdr to start has arrived: open it.
 			if (S.spawning && ev.info.spawn === S.spawning) {
 				S.spawning = null;
@@ -397,14 +474,25 @@
 			return;
 		}
 		if (ev.type === "gone") {
-			S.agents.delete(agent);
-			S.prompts.delete(agent);
-			if (agent === S.current) {
-				toast("That pi session stopped sharing", "warning");
-				S.current = pickAgent();
-				loadCurrent();
-			}
-			updateTitle();
+			// Hold it briefly: if the same agent relinks (a session replacement), this was not a real stop.
+			clearTimeout(S.goneTimers.get(agent));
+			S.goneTimers.set(
+				agent,
+				setTimeout(() => {
+					S.goneTimers.delete(agent);
+					S.agents.delete(agent);
+					S.prompts.delete(agent);
+					if (agent === S.current || agent === store.get(AGENT_KEY)) {
+						if (agent === store.get(AGENT_KEY)) store.set(AGENT_KEY, null);
+						if (agent === S.current) {
+							toast("That pi session stopped sharing", "warning");
+							S.current = pickAgent();
+							loadCurrent();
+						}
+					}
+					updateTitle();
+				}, 2000),
+			);
 			return;
 		}
 		if (ev.type === "prompt" || ev.type === "prompt_end") {
@@ -1116,16 +1204,50 @@
 		return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : p || "";
 	}
 
-	/** One line under the session name that says what is going on. */
+	/** One line under the session name that says what is going on, then the footer's numbers. */
 	function statusLine(info) {
 		const ask = [...(S.prompts.get(info.agent)?.values() || [])][0];
-		if (ask) return { text: `Needs you · ${ask.title}`, cls: "waiting" };
-		if (info.status === "waiting") return { text: "Needs you in the terminal", cls: "waiting" };
-		if (info.status === "working") return { text: `Working${info.since ? ` · ${elapsed(Date.now() - info.since)}` : ""}${info.queued ? " · message queued" : ""}`, cls: "working" };
-		const bits = [info.task || shortPath(info.cwd)];
-		if (info.context?.percent != null) bits.push(`${Math.round(info.context.percent)}% context`);
+		if (ask) return { text: `Needs you · ${ask.title}${statsTail(info)}`, cls: "waiting" };
+		if (info.status === "waiting") return { text: `Needs you in the terminal${statsTail(info)}`, cls: "waiting" };
+		if (info.status === "working")
+			return { text: `Working${info.since ? ` · ${elapsed(Date.now() - info.since)}` : ""}${info.queued ? " · message queued" : ""}${statsTail(info)}`, cls: "working" };
+		return { text: [info.task || shortPath(info.cwd), ...statBits(info)].filter(Boolean).join(" · "), cls: "" };
+	}
+
+	/**
+	 * Context, cache and cost, as pi's footer shows them. They stay visible while pi works, because that is
+	 * when you look at them; the full figures sit under ⋯.
+	 */
+	function statBits(info) {
+		const bits = [];
+		if (info.context?.percent != null) bits.push(`${Math.round(info.context.percent)}% ctx`);
+		if (info.usage?.cacheRead) bits.push(`${Math.round(info.usage.hit ?? 0)}% cache`);
 		if (info.cost) bits.push(`$${info.cost.toFixed(2)}`);
-		return { text: bits.filter(Boolean).join(" · "), cls: "" };
+		return bits;
+	}
+
+	function statsTail(info) {
+		const bits = statBits(info);
+		return bits.length ? ` · ${bits.join(" · ")}` : "";
+	}
+
+	const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n || 0)));
+
+	/** The whole line, for the menu: tokens, cache, cost. */
+	function statsDetail(info) {
+		const bits = [];
+		const c = info.context;
+		if (c?.tokens != null) bits.push(`${fmtTok(c.tokens)}/${fmtTok(c.window)}${c.percent != null ? ` (${c.percent.toFixed(1)}%)` : ""} context`);
+		else if (c?.window) bits.push(`${fmtTok(c.window)} context`);
+		const u = info.usage;
+		if (u?.cacheRead || u?.cacheWrite) {
+			const cache = [`cache in ${fmtTok(u.cacheRead)} (${u.hit == null ? "?" : Math.round(u.hit)}%)`];
+			if (u.cacheWrite) cache.push(`out ${fmtTok(u.cacheWrite)}`);
+			bits.push(cache.join(" / "));
+		}
+		if (u?.input || u?.output) bits.push(`↑${fmtTok(u.input)} ↓${fmtTok(u.output)}`);
+		if (info.cost) bits.push(`$${info.cost.toFixed(2)}`);
+		return bits.join(" · ");
 	}
 
 	function workLine(info) {
@@ -1139,7 +1261,7 @@
 		const others = sortedAgents().filter((a) => a.agent !== S.current && urgency(a) === 0).length;
 		$("top").classList.toggle("bare", !S.device);
 		if (!info) {
-			$("sessionName").textContent = S.device ? (S.agents.size ? "Choose a session" : "pi mobile") : "pi mobile";
+			$("sessionName").textContent = S.restoring ? "Opening your last session…" : S.device ? (S.agents.size ? "Choose a session" : "pi mobile") : "pi mobile";
 			const sub = $("sessionSub");
 			sub.textContent = several() ? `${fleet.machines.length} computers` : S.device?.host || "";
 			sub.className = "session-sub";
@@ -1289,7 +1411,7 @@
 		const send = $("sendBtn");
 		const voice = $("voiceBtn");
 		const draft = !!window.PiDraft?.open();
-		const something = draft || !!($("input").value.trim() || S.attachments.length);
+		const something = draft || !!($("input").value.trim() || S.attachments.length || S.files.length);
 		// While a draft is open in the composer, Send sends the draft (web/draft.js).
 		send.classList.toggle("ready", draft ? window.PiDraft.canSend() : something);
 		const had = document.activeElement;
@@ -1312,8 +1434,8 @@
 		if (window.PiDraft?.open()) return window.PiDraft.send();
 		const input = $("input");
 		const text = input.value;
-		if (!text.trim() && !S.attachments.length) return;
-		if (!(await sendText(text, composerImages()))) return;
+		if (!text.trim() && !S.attachments.length && !S.files.length) return;
+		if (!(await sendText(text, composerImages(), S.current, composerFiles()))) return;
 		input.value = "";
 		clearAttachments();
 		autosize();
@@ -1322,17 +1444,26 @@
 
 	/** The images attached in the composer, as pi takes them (a draft sends them too). */
 	const composerImages = () => S.attachments.map((a) => ({ data: a.data, mimeType: a.mimeType }));
+	/** Non-image files, base64'd; the bridge writes them into the workspace and hands pi the paths. */
+	const composerFiles = () => S.files.map((f) => ({ name: f.name, data: f.data }));
 	function clearAttachments() {
 		S.attachments = [];
+		S.files = [];
 		renderAttachments();
 		updateSend();
 	}
 
 	/** Sends a message to pi (the composer's text, or a draft); true once pi has it, else an error toast. */
-	async function sendText(text, images = [], agent = S.current) {
-		$("sendBtn").disabled = true;
+	async function sendText(text, images = [], agent = S.current, files = []) {
+		const btn = $("sendBtn");
+		btn.disabled = true;
+		// A file/image send can take seconds over the phone's network to the hub; spin the button so it reads as uploading, not frozen.
+		if (files.length || images.length) {
+			btn.classList.add("uploading");
+			if (files.length) toast(`Uploading ${files.length} file${files.length > 1 ? "s" : ""}…`);
+		}
 		try {
-			const r = await call("send", { text, images, mode: S.mode }, agent);
+			const r = await call("send", { text, images, files, mode: S.mode }, agent);
 			if (r.delivered === "steer") toast("Steering message queued");
 			else if (r.delivered === "followUp") toast("Follow-up queued");
 			else if (r.delivered === "command") toast("Command sent");
@@ -1341,21 +1472,35 @@
 			toast(e.message, "error");
 			return false;
 		} finally {
-			$("sendBtn").disabled = !S.online;
+			btn.classList.remove("uploading");
+			btn.disabled = !S.online;
 		}
 	}
 
 	// ── attachments ────────────────────────────────────────────────────────────────
 	async function addFiles(files) {
 		for (const f of files) {
-			if (!f.type.startsWith("image/")) continue;
 			try {
-				S.attachments.push(await downscale(f));
+				if (f.type.startsWith("image/")) S.attachments.push(await downscale(f));
+				else S.files.push(await readFile(f));
 			} catch (e) {
-				toast(`Could not read image: ${e.message}`, "error");
+				toast(`Could not read ${f.name || "image"}: ${e.message}`, "error");
 			}
 		}
 		renderAttachments();
+	}
+
+	const MAX_UPLOAD = 8 * 1024 * 1024;
+	/** Read a non-image file into a base64 attachment the bridge will write into the workspace. */
+	function readFile(file) {
+		if (S.files.length >= 4) return Promise.reject(new Error("at most 4 files per message"));
+		if (file.size > MAX_UPLOAD) return Promise.reject(new Error("over 8 MB"));
+		return new Promise((resolve, reject) => {
+			const r = new FileReader();
+			r.onload = () => resolve({ name: file.name || "upload", size: file.size, data: String(r.result).split(",")[1] || "" });
+			r.onerror = () => reject(new Error("read failed"));
+			r.readAsDataURL(file);
+		});
 	}
 
 	function downscale(file, max = 1600) {
@@ -1398,9 +1543,32 @@
 				w.append(img, x);
 				return w;
 			}),
+			...S.files.map((f, i) => {
+				const w = el("div", "att-file");
+				const chip = el("span", "att-file-body");
+				chip.appendChild(icon("file", "sm"));
+				chip.appendChild(el("span", "att-file-name", f.name));
+				chip.appendChild(el("span", "att-file-size", size(f.size)));
+				const x = el("button", "att-file-x");
+				x.appendChild(icon("x"));
+				x.setAttribute("aria-label", `Remove file ${f.name}`);
+				x.onclick = () => {
+					S.files.splice(i, 1);
+					renderAttachments();
+				};
+				w.append(chip, x);
+				return w;
+			}),
 		);
-		box.hidden = !S.attachments.length;
+		box.hidden = !S.attachments.length && !S.files.length;
 		updateSend();
+	}
+	/** A byte count as a short human label for a file chip. */
+	function size(n) {
+		if (!Number.isFinite(n) || n < 0) return "";
+		if (n < 1024) return `${n} B`;
+		const mb = n / (1024 * 1024);
+		return mb >= 1 ? `${mb.toFixed(mb >= 10 ? 0 : 1)} MB` : `${Math.round(n / 1024)} KB`;
 	}
 
 	// ── slash command suggestions ──────────────────────────────────────────────────
@@ -1415,7 +1583,10 @@
 			} catch {}
 		}
 		const q = m[1].toLowerCase();
-		const hits = S.commands.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 30);
+		// The phone's own actions first, then names that start with what was typed; skills are many and would
+		// otherwise fill the 30 rows before anything useful.
+		const rank = (c) => (c.source === "remote" ? 0 : c.name.toLowerCase().startsWith(q) ? 1 : 2);
+		const hits = S.commands.filter((c) => c.name.toLowerCase().includes(q)).sort((a, b) => rank(a) - rank(b)).slice(0, 30);
 		const box = $("suggest");
 		if (!hits.length) return hideSuggest();
 		box.replaceChildren(
@@ -1511,46 +1682,125 @@
 		return r;
 	}
 
+	/** Pinned sessions lead every list; this phone remembers them, keyed by agent. */
+	function getPins() {
+		const l = store.get(PINS_KEY);
+		return new Set(Array.isArray(l) ? l : []);
+	}
+	function togglePin(agent, name) {
+		const pins = getPins();
+		if (pins.has(agent)) pins.delete(agent);
+		else pins.add(agent);
+		store.set(PINS_KEY, [...pins]);
+		navigator.vibrate?.(30);
+		toast(`${pins.has(agent) ? "Pinned" : "Unpinned"} ${name}`);
+		sessionsSheet();
+	}
+	/**
+	 * Hold a row (or right-click) runs `onHold`. One hold must toggle exactly once: Android fires a
+	 * native contextmenu after the hold timer, and the sheet rebuild puts a *new* row under the finger,
+	 * so the trailing contextmenu and click are swallowed globally by the last-hold timestamp.
+	 */
+	let lastHoldAt = 0;
+	function holdable(r, onHold) {
+		r.addEventListener("pointerdown", (e) => {
+			const x = e.clientX, y = e.clientY;
+			const timer = setTimeout(() => {
+				if (Date.now() - lastHoldAt < 500) return; // a native contextmenu beat the timer: it already toggled
+				lastHoldAt = Date.now();
+				onHold();
+			}, 550);
+			r.__holdTimer = timer;
+			const move = (ev) => {
+				if (Math.abs(ev.clientX - x) + Math.abs(ev.clientY - y) > 14) clearTimeout(timer);
+			};
+			r.addEventListener("pointermove", move, { passive: true });
+			const done = () => {
+				clearTimeout(timer);
+				r.removeEventListener("pointermove", move);
+				r.removeEventListener("pointerup", done);
+				r.removeEventListener("pointercancel", done);
+			};
+			r.addEventListener("pointerup", done);
+			r.addEventListener("pointercancel", done);
+		});
+		r.oncontextmenu = (e) => {
+			e.preventDefault();
+			clearTimeout(r.__holdTimer);
+			if (Date.now() - lastHoldAt < 500) return; // the echo of a hold; deliberate re-holds and desktop right-clicks still pass
+			lastHoldAt = Date.now();
+			onHold();
+		};
+	}
+
 	function sessionsSheet() {
-		const all = sortedAgents();
+		const pins = getPins();
+		const rank = (a) => (pins.has(a.agent) ? -1 : urgency(a));
+		const recent = (list) => [...list].sort((a, b) => rank(a) - rank(b) || (b.activity || 0) - (a.activity || 0));
+		const rowFor = (g, a) => {
+			const asks = [...(S.prompts.get(a.agent)?.values() || [])];
+			let extra;
+			if (asks.length) extra = el("span", "ask", asks[0].title);
+			else if (a.status === "waiting") extra = el("span", "ask", "Waiting for input in the terminal");
+			else if (a.last) extra = el("span", "last", a.last);
+			const trail = el("span", "");
+			trail.style.display = "contents";
+			if (asks.length) trail.appendChild(el("span", "badge", String(asks.length)));
+			if (pins.has(a.agent)) trail.appendChild(icon("pin", "pin on"));
+			trail.appendChild(a.agent === S.current ? icon("check", "check") : icon("chev-right", "trail"));
+			const where = several() ? machineName(a.agent) : "";
+			const r = row(g, {
+				lead: el("span", `lead dot ${a.status}`),
+				title: a.name,
+				sub: [where, a.task || shortPath(a.cwd)].filter(Boolean).join(" · "),
+				extra,
+				trail,
+				cls: a.agent === S.current ? "current" : "",
+				label: `${a.name}${where ? ` on ${where}` : ""}, ${pins.has(a.agent) ? "pinned, " : ""}hold to pin or unpin${a.task ? `: ${a.task}` : ""}`,
+				onclick: () => {
+					if (Date.now() - lastHoldAt < 700) return; // the click that ends a hold, on the rebuilt row too
+					closeSheet();
+					openAgent(a.agent);
+				},
+			});
+			holdable(r, () => togglePin(a.agent, a.name));
+		};
 		openSheet(
 			(body) => {
+				const all = [...S.agents.values()].filter((a) => reachable(a.agent));
 				if (!all.length) body.appendChild(el("p", "note", "No pi session is shared right now. Run /remote in pi on your computer."));
-				const buckets = [
-					["Needs you", all.filter((a) => urgency(a) === 0)],
-					["Working", all.filter((a) => urgency(a) === 1)],
-					["Idle", all.filter((a) => urgency(a) === 2)],
-				];
-				for (const [name, list] of buckets) {
-					if (!list.length) continue;
-					section(body, name, list.length);
-					const g = group(body);
-					for (const a of list) {
-						const asks = [...(S.prompts.get(a.agent)?.values() || [])];
-						let extra;
-						if (asks.length) extra = el("span", "ask", asks[0].title);
-						else if (a.status === "waiting") extra = el("span", "ask", "Waiting for input in the terminal");
-						else if (a.last) extra = el("span", "last", a.last);
-						const trail = el("span", "");
-						trail.style.display = "contents";
-						if (asks.length) trail.appendChild(el("span", "badge", String(asks.length)));
-						trail.appendChild(a.agent === S.current ? icon("check", "check") : icon("chev-right", "trail"));
-						const where = several() ? machineName(a.agent) : "";
-						row(g, {
-							lead: el("span", `lead dot ${a.status}`),
-							title: a.name,
-							sub: [where, a.task || shortPath(a.cwd)].filter(Boolean).join(" · "),
-							extra,
-							trail,
-							cls: a.agent === S.current ? "current" : "",
-							label: `${a.name}${where ? ` on ${where}` : ""}, ${name.toLowerCase()}${a.task ? `: ${a.task}` : ""}`,
-							onclick: () => {
-								closeSheet();
-								openAgent(a.agent);
-							},
+				if (several()) {
+					// One section per computer, the most urgent/recent first; sessions inside it: pinned, urgency, recency.
+					const byMachine = new Map();
+					for (const a of all) {
+						const id = fleet.machineOf(a.agent);
+						if (!byMachine.has(id)) byMachine.set(id, []);
+						byMachine.get(id).push(a);
+					}
+					const best = (list, f) => list.reduce((m, a) => Math.max(m, f(a)), -Infinity);
+					[...byMachine.entries()]
+						.sort((x, y) => Math.min(...x[1].map(rank)) - Math.min(...y[1].map(rank)) || best(y[1], (a) => a.activity || 0) - best(x[1], (a) => a.activity || 0))
+						.forEach(([id, list]) => {
+							section(body, fleet.get(id)?.name || "Computer", list.length);
+							const g = group(body);
+							for (const a of recent(list)) rowFor(g, a);
 						});
+				} else {
+					const srt = recent(all);
+					const buckets = [
+						["Pinned", srt.filter((a) => pins.has(a.agent))],
+						["Needs you", srt.filter((a) => !pins.has(a.agent) && urgency(a) === 0)],
+						["Working", srt.filter((a) => !pins.has(a.agent) && urgency(a) === 1)],
+						["Idle", srt.filter((a) => !pins.has(a.agent) && urgency(a) === 2)],
+					];
+					for (const [name, list] of buckets) {
+						if (!list.length) continue;
+						section(body, name, list.length);
+						const g = group(body);
+						for (const a of list) rowFor(g, a);
 					}
 				}
+				if (all.length && !pins.size) body.appendChild(el("p", "note", "Hold a session to pin it to the top."));
 				// A computer that can't be reached says so, instead of its sessions silently vanishing.
 				const away = fleet.machines.filter((m) => m.state !== "online" && m.state !== "connecting");
 				if (away.length) {
@@ -1705,6 +1955,27 @@
 						toast(e.message, "error");
 					}
 				}, "", "compact", "Summarise older messages to free context");
+				add("New session here (/new)", async () => {
+					closeSheet();
+					try {
+						await call("new", {});
+						toast("New session started");
+					} catch (e) {
+						toast(e.message, "error");
+					}
+				}, "", "terminal", "Same terminal, empty context; the session you leave stays resumable");
+				add("Resume a session", async () => {
+					closeSheet();
+					try {
+						await call("resume", {});
+						// The list arrives as a question card: a big folder takes a second to read.
+						toast("Reading this folder's sessions…");
+					} catch (e) {
+						toast(e.message, "error");
+					}
+				}, "", "file", "The sessions written in this folder, newest first");
+				const stats = statsDetail(info || {});
+				if (stats) body.appendChild(el("p", "note", stats));
 			}
 			add(
 				"Reload transcript",
@@ -1715,6 +1986,18 @@
 				"",
 				"refresh",
 			);
+			if (awakeSupported()) {
+				section(body, "Screen");
+				g = group(body);
+				if (awakeOn()) add("Let the screen sleep", () => {
+					closeSheet();
+					setAwake(false);
+				}, "", "bolt", "The page keeps the screen lit while it is open");
+				else add("Keep the screen awake", () => {
+					closeSheet();
+					setAwake(true);
+				}, "", "bolt", "No dimming or locking while you watch pi");
+			}
 			section(body, "Notifications");
 			if (window.PiNative) {
 				// The app's own notifications (APNs, native/ios/BRIDGE.md `push.*`): the permission is asked on this tap.
@@ -1867,7 +2150,7 @@
 	}
 	function sortedAgents() {
 		// A computer that can't be reached is one "Offline" row, not a list of sessions that won't answer.
-		return [...S.agents.values()].filter((a) => reachable(a.agent)).sort((a, b) => urgency(a) - urgency(b));
+		return [...S.agents.values()].filter((a) => reachable(a.agent)).sort((a, b) => urgency(a) - urgency(b) || (b.activity || 0) - (a.activity || 0));
 	}
 
 	/** A pill for other sessions that are waiting on you; tap to go there. */
@@ -2561,7 +2844,7 @@
 			}
 		});
 		input.addEventListener("paste", (e) => {
-			const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+			const files = [...(e.clipboardData?.files || [])];
 			if (files.length) {
 				e.preventDefault();
 				addFiles(files);
@@ -2673,6 +2956,7 @@
 		if (!S.device) return unpaired();
 		showEmpty(`<span class="spinner" aria-hidden="true"></span><p>Connecting to ${esc(several() ? "your computers" : S.device.host || "your computer")}…</p>`);
 		S.current = store.get(AGENT_KEY);
+		if (S.restoring) armRestore();
 		setHeader();
 		fleet.start();
 	}
@@ -2697,6 +2981,7 @@
 		updateSend,
 		sendText,
 		images: composerImages,
+		files: composerFiles,
 		clearAttachments,
 		mdNode,
 		openSheet,

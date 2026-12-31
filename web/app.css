@@ -424,6 +424,10 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 .send .i { stroke-width: 2.4; width: 20px; height: 20px; }
 .send.ready { background: var(--accent); color: var(--accent-text); }
 .send:active { transform: scale(.94); }
+/* Sending files/images: the arrow yields to a spinner arc (currentColor, so both themes and the ready fill work). */
+.send.uploading { pointer-events: none; }
+.send.uploading .i { visibility: hidden; }
+.send.uploading::after { content: ""; position: absolute; inset: 10px; border-radius: 50%; border: 2.5px solid transparent; border-top-color: currentColor; border-right-color: currentColor; animation: spin .8s linear infinite; }
 /* Voice mode, where Send goes once there's something to send: the composer's primary button while it is empty. */
 .send.voice-go { background: var(--accent); color: var(--accent-text); }
 .send.voice-go .i { stroke-width: 2.2; }
@@ -436,6 +440,13 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 /* The strip scrolls sideways, so it clips: its padding leaves room for each remove button's disc. */
 .attachments { display: flex; gap: 12px; margin-bottom: 8px; overflow-x: auto; padding: 10px 10px 4px 2px; }
 .attachments .att { position: relative; flex: none; }
+.attachments .att-file { position: relative; flex: none; max-width: 220px; display: inline-flex; align-items: center; }
+.attachments .att-file-body { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 6px 10px; border-radius: var(--r-m); background: var(--panel-2); border: 1px solid var(--border); font-size: 13px; color: var(--text-2); }
+.attachments .att-file-body .i { color: var(--muted); flex: none; }
+.attachments .att-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--text); }
+.attachments .att-file-size { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.attachments .att-file-x { flex: none; width: 44px; height: 44px; margin-left: -6px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border-radius: var(--r-m); }
+.attachments .att-file-x .i { width: 15px; height: 15px; stroke-width: 2.6; }
 .attachments img { height: 64px; border-radius: var(--r-m); display: block; border: 1px solid var(--border); }
 /* 44 px target over the thumbnail's top-right corner; the 24 px disc sits in the target's corner. */
 .attachments .att-x { position: absolute; top: -8px; right: -8px; width: 44px; height: 44px; display: flex; align-items: flex-start; justify-content: flex-end; border-radius: var(--r-m); }
@@ -478,6 +489,8 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 .row .sub, .row .last { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .ask { font-size: 13px; color: var(--warn); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .trail { color: var(--muted); width: 18px; height: 18px; flex: none; }
+.row .pin { width: 16px; height: 16px; color: var(--muted); flex: none; margin-right: 2px; }
+.row .pin.on { color: var(--accent-ink); fill: currentColor; fill-opacity: 0.35; }
 .row .check { color: var(--accent-ink); width: 20px; height: 20px; stroke-width: 2.4; flex: none; }
 .row[aria-pressed="false"] .check { visibility: hidden; }
 .row.current { background: color-mix(in srgb, var(--accent) 6%, transparent); }

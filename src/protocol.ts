@@ -23,12 +23,19 @@ export interface AgentInfo {
 	queued?: boolean;
 	/** First line of the latest assistant text, for the phone's session list. */
 	last?: string;
+	/**
+	 * Cumulative tokens for the whole session, walked the way pi's footer walks it (so it survives
+	 * compaction and matches the number in the terminal). `hit` is the latest cache-hit rate in percent.
+	 */
+	usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; hit?: number };
 	/** This pi runs inside herdr, so it can start new sessions for the phone. */
 	herdr?: boolean;
 	/** Set on a session the phone asked herdr to start, so the phone can open it. */
 	spawn?: string;
 	/** When the current run started (ms epoch), for "Working · 0:42". */
 	since?: number;
+	/** Last activity (ms epoch): anything the session did or was asked to do; the phone sorts its list by it. */
+	activity?: number;
 }
 
 export type Block =
@@ -96,6 +103,22 @@ export function contentText(content: Content): string {
 
 function imageCount(content: Content): number {
 	return Array.isArray(content) ? content.filter((c) => c.type === "image").length : 0;
+}
+
+/**
+ * Session title, shaped like a pi-dock card: a bot session runs with cwd `…/bots/<name>`, and its card is
+ * `bot · task` (the bot name alone when the session has no title). pi-dock persists only the task in the
+ * session file, so the bot prefix is rebuilt here from the cwd.
+ * shortcut: recognizes bots by the "parent directory is named bots" convention, same rule as pi-dock.
+ */
+export function sessionDisplayName(cwd: string, sessionName: string): string {
+	const parts = cwd.replace(/\/+$/, "").split("/").filter(Boolean);
+	const bot = parts.length >= 2 && parts[parts.length - 2] === "bots" ? parts[parts.length - 1] : "";
+	const name = sessionName.trim();
+	if (!bot) return name || parts[parts.length - 1] || cwd;
+	if (!name || name === bot) return bot;
+	const task = name.startsWith(`${bot} · `) ? name.slice(bot.length + 3).trim() : name;
+	return task ? `${bot} · ${task}` : bot;
 }
 
 export function toolTitle(name: string, args: unknown): string {

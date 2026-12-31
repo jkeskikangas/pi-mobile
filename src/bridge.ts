@@ -1,13 +1,22 @@
 // The bridge runs inside one pi session: it publishes the session's activity to the hub,
 // serves snapshots, executes remote commands, and lets a phone answer extension dialogs.
 
-import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomId } from "./crypto.ts";
+import { saveUploads } from "./uploads.ts";
 import { actionKey, Once } from "./once.ts";
 
 /** Phone requests that change the session: run at most once per idempotency key. */
-const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "spawn"]);
+const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "new", "resume", "spawn"]);
+/**
+ * What the phone can run itself. pi's built-in slash commands (`/settings`, `/resume`, `/tree`…) live in the
+ * terminal's input handler, are missing from `getCommands()`, and never execute over RPC, so only these show.
+ */
+const REMOTE_COMMANDS = [
+	{ name: "compact", description: "Compact the conversation context", source: "remote" },
+	{ name: "new", description: "Start a fresh session in this terminal", source: "remote" },
+	{ name: "resume", description: "Open another session from this folder", source: "remote" },
+];
 import { HubLink, type LinkState } from "./link.ts";
 import {
 	type AgentEvent,
@@ -20,6 +29,7 @@ import {
 	type Item,
 	messageToItem,
 	type Prompt,
+	sessionDisplayName,
 	type Status,
 	toolTitle,
 } from "./protocol.ts";
@@ -84,6 +94,8 @@ export class Bridge {
 	private streamTimer?: NodeJS.Timeout;
 	private tools = new Map<string, RunningTool>();
 	private runStartedAt = 0;
+	/** When this session last did anything; survives status changes so the phone can sort by recency. */
+	private lastActivity = Date.now();
 	private infoTimer?: NodeJS.Timeout;
 	private keyCounter = 0;
 	private readonly pi: ExtensionAPI;
@@ -167,6 +179,7 @@ export class Bridge {
 	private presencePending = false;
 
 	private emit(ev: AgentEvent): void {
+		this.lastActivity = Date.now();
 		this.link.send({ t: "ev", ev: { ...ev, n: eventCounter(true) } });
 	}
 
@@ -194,7 +207,7 @@ export class Bridge {
 			agent: agentId(),
 			pid: process.pid,
 			sessionId: safe(() => sm.getSessionId()) ?? "",
-			name: safe(() => this.pi.getSessionName()) || basename(ctx.cwd) || ctx.cwd,
+			name: sessionDisplayName(ctx.cwd, safe(() => this.pi.getSessionName()) ?? ""),
 			task: firstUser.split("\n")[0].slice(0, 100) || undefined,
 			cwd: ctx.cwd,
 			model: model ? { provider: model.provider, id: model.id, name: model.name, reasoning: !!model.reasoning } : undefined,
@@ -202,11 +215,13 @@ export class Bridge {
 			status: this.prompts.size || this.terminalPrompt ? "waiting" : this.status,
 			context: usage ? { tokens: usage.tokens, window: usage.contextWindow, percent: usage.percent } : undefined,
 			cost: Math.round(cost * 10000) / 10000,
+			usage: this.usageTotals(),
 			queued: safe(() => ctx.hasPendingMessages()) ?? false,
 			last,
 			herdr: inHerdr() || undefined,
 			spawn: process.env.PI_MOBILE_SPAWN || undefined,
 			since: this.status === "working" && this.runStartedAt ? this.runStartedAt : undefined,
+			activity: this.lastActivity,
 		};
 	}
 
@@ -222,6 +237,7 @@ export class Bridge {
 	reset(): void {
 		this.streamKey = undefined;
 		this.partial = undefined;
+		this.usageMemo = undefined;
 		this.tools.clear();
 		this.emit({ type: "reset" });
 		this.pushInfo();
@@ -231,6 +247,7 @@ export class Bridge {
 
 	agentStart(): void {
 		this.status = "working";
+		this.lastActivity = Date.now();
 		this.runStartedAt = Date.now();
 		this.pushInfo();
 	}
@@ -350,6 +367,34 @@ export class Bridge {
 
 	// ── remote dialogs ─────────────────────────────────────────────────────────────
 
+	private readonly phones = new Map<string, (value: unknown) => void>();
+
+	/**
+	 * A card for the phone alone, with no dialog of ours in the terminal: for what a tool shows in a form the
+	 * phone cannot mirror (rpiv's questionnaire overlay, see rpiv.ts). `dropPhone` takes it back.
+	 */
+	phone(spec: Omit<Prompt, "id">): { id: string; answer: Promise<unknown> } {
+		const id = randomId();
+		let settle!: (value: unknown) => void;
+		const answer = new Promise<unknown>((resolve) => (settle = resolve));
+		this.phones.set(id, settle);
+		this.openPrompt({ id, ...spec }, (value) => {
+			this.phones.delete(id);
+			this.closePrompt(id, "remote", value);
+			settle(value);
+		});
+		return { id, answer };
+	}
+
+	/** The answer came from the terminal, or the tool moved on: pull the card off the phone's screen. */
+	dropPhone(id: string): void {
+		const settle = this.phones.get(id);
+		if (!settle) return;
+		this.phones.delete(id);
+		this.closePrompt(id, "terminal");
+		settle(undefined);
+	}
+
 	openPrompt(prompt: Prompt, answer: (value: unknown) => void): void {
 		this.prompts.set(prompt.id, { prompt, answer });
 		this.emit({ type: "prompt", prompt });
@@ -423,13 +468,21 @@ export class Bridge {
 			case "compact":
 				this.ctx.compact(p.instructions ? { customInstructions: String(p.instructions) } : undefined);
 				return { ok: true };
+			case "new":
+				this.newSession();
+				return { ok: true };
+			case "resume":
+				this.resumeSession();
+				return { ok: true };
 			case "spawn":
 				return spawnPi({ cwd: String(p.cwd ?? ""), prompt: typeof p.prompt === "string" ? p.prompt : undefined, spawnId: String(p.spawnId ?? "") });
 			case "commands":
-				return this.pi
-					.getCommands()
-					.map((c: any) => ({ name: c.name, description: c.description ?? "", source: c.source ?? "" }))
-					.concat([{ name: "compact", description: "Compact the conversation context", source: "remote" }]);
+				// Ours first: the phone lists 30 at most, and 179 skills would push these off the end.
+				return REMOTE_COMMANDS.concat(
+					this.pi
+						.getCommands()
+						.map((c: any) => ({ name: c.name, description: c.description ?? "", source: c.source ?? "" })),
+				);
 			case "voiceStatus":
 				return this.voiceStatus();
 			case "transcribe":
@@ -469,6 +522,44 @@ export class Bridge {
 			default:
 				throw new Error(`unknown request ${m}`);
 		}
+	}
+
+		private usageMemo: { n: number; u: AgentInfo["usage"] } | undefined;
+
+	/**
+	 * Tokens for the whole session, walked exactly like pi's footer: every entry (usage entries, tool
+	 * results, compaction summaries), not just the live branch, so the phone's number matches the terminal's.
+	 */
+	private usageTotals(): AgentInfo["usage"] {
+		let entries: any[];
+		try {
+			entries = (this.ctx.sessionManager as any).getEntries();
+		} catch {
+			return undefined;
+		}
+		if (this.usageMemo?.n === entries.length) return this.usageMemo.u;
+		const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+		let hit: number | undefined;
+		for (const e of entries) {
+			const u =
+				e.type === "usage" || e.type === "branch_summary" || e.type === "compaction"
+					? e.usage
+					: e.type === "message" && (e.message.role === "assistant" || e.message.role === "toolResult")
+						? e.message.usage
+						: undefined;
+			if (!u) continue;
+			t.input += u.input ?? 0;
+			t.output += u.output ?? 0;
+			t.cacheRead += u.cacheRead ?? 0;
+			t.cacheWrite += u.cacheWrite ?? 0;
+			if (e.type === "message" && e.message.role === "assistant") {
+				const prompt = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+				hit = prompt > 0 ? ((u.cacheRead ?? 0) / prompt) * 100 : undefined;
+			}
+		}
+		const usage = { ...t, hit: hit === undefined ? undefined : Math.round(hit * 10) / 10 };
+		this.usageMemo = { n: entries.length, u: usage };
+		return usage;
 	}
 
 	/** "What is it doing?" in one spoken sentence, from local state: no model, instant. */
@@ -532,14 +623,30 @@ export class Bridge {
 					.filter((i: any) => typeof i?.data === "string" && /^image\/(png|jpeg|gif|webp)$/.test(i?.mimeType))
 					.map((i: any) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))
 			: [];
-		if (!text.trim() && !images.length) throw new Error("empty message");
+		const files = Array.isArray(p.files) ? p.files : [];
+		if (!text.trim() && !images.length && !files.length) throw new Error("empty message");
+		// Non-image files arrive base64'd; write them into the workspace so pi can open them with read.
+		let body = text;
+		if (files.length) {
+			const saved = saveUploads(this.ctx.cwd, files);
+			const note = `\n\n(pi-mobile attached ${saved.length} file${saved.length === 1 ? "" : "s"} in this workspace, open them with your read tool):\n${saved.map((f) => `- ${f}`).join("\n")}`;
+			body = text.trim() ? text + note : note.trimStart();
+		}
 		const compact = /^\/compact(?:\s+([\s\S]*))?$/.exec(text.trim());
-		if (compact && !images.length) {
+		if (compact && !images.length && !files.length) {
 			this.ctx.compact(compact[1] ? { customInstructions: compact[1] } : undefined);
 			return { ok: true, delivered: "command" };
 		}
-		const content = images.length ? [{ type: "text" as const, text }, ...images] : text;
-		const snippet = text.trim().split("\n")[0].slice(0, 60) || `${images.length} image(s)`;
+		if (text.trim() === "/new" && !images.length && !files.length) {
+			this.newSession();
+			return { ok: true, delivered: "command" };
+		}
+		if (text.trim() === "/resume" && !images.length && !files.length) {
+			this.resumeSession();
+			return { ok: true, delivered: "command" };
+		}
+		const content = images.length ? [{ type: "text" as const, text: body }, ...images] : body;
+		const snippet = text.trim().split("\n")[0].slice(0, 60) || (files.length ? `${files.length} file(s)` : `${images.length} image(s)`);
 		originalNotify(this.ctx)?.(`From ${from}: ${snippet}`, "info");
 		if (this.ctx.isIdle()) {
 			this.pi.sendUserMessage(content, { expandPromptTemplates: true });
@@ -549,6 +656,24 @@ export class Bridge {
 		this.pi.sendUserMessage(content, { deliverAs, expandPromptTemplates: true });
 		this.pushInfo();
 		return { ok: true, delivered: deliverAs };
+	}
+
+	/**
+	 * Session surgery (`/new`, `/resume`) needs a command ctx, which extensions only get inside a command
+	 * handler: re-enter `/remote <sub>` as a command and let that handler do it.
+	 */
+	private throughCommand(sub: string, busy: string): void {
+		if (!this.ctx.isIdle()) throw new Error(busy);
+		void this.pi.sendUserMessage(`/remote ${sub}`, { expandPromptTemplates: true });
+	}
+
+	private newSession(): void {
+		this.throughCommand("new", "pi is working: stop it before starting a new session");
+	}
+
+	/** The same list pi's `/resume` shows, as a dialog the phone can answer. */
+	private resumeSession(): void {
+		this.throughCommand("resume", "pi is working: stop it before opening another session");
 	}
 
 	private models() {
