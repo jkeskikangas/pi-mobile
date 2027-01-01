@@ -64,19 +64,36 @@
 			deps.onState?.(id);
 		}
 
+		/**
+		 * A sealed request; `send()` seals afresh (new time, new nonce) each time it's called. 409: the computer got it too
+		 * late or twice (the browser held it back while the phone slept, or resent it) and did nothing with it. 401: the
+		 * computer doesn't know this phone, but older hubs say 401 to a late request too, so a 401 counts only when a
+		 * freshly sealed second try gets one as well.
+		 */
+		async function sealed(send) {
+			const res = await send();
+			if (res.status !== 401 && res.status !== 409) return res;
+			res.body?.cancel().catch(() => {});
+			return send();
+		}
+		const LATE = "this phone's clock is more than 10 minutes off from that computer's";
+
 		async function rpc(id, m, p) {
 			const mc = byId(id);
 			if (!mc) throw new Error("that computer is no longer in your list");
 			const key = deps.unb64u(mc.k);
-			const res = await deps.fetch(`${originOf(mc)}/api/rpc`, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ d: mc.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
-			});
+			const res = await sealed(() =>
+				deps.fetch(`${originOf(mc)}/api/rpc`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ d: mc.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
+				}),
+			);
 			if (res.status === 401) {
 				revoked(id, "This phone was removed from that computer");
 				throw new Unauthorized("this device is no longer paired");
 			}
+			if (res.status === 409) throw new Error(LATE);
 			const body = await res.json();
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
 			const out = deps.open(key, body.b);
@@ -87,11 +104,14 @@
 		/** One call to a computer that isn't in the list (yet): declining an offer revokes its key there. */
 		async function rpcTo(entry, m, p) {
 			const key = deps.unb64u(entry.k);
-			const res = await deps.fetch(`${entry.origin}/api/rpc`, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ d: entry.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
-			});
+			const res = await sealed(() =>
+				deps.fetch(`${entry.origin}/api/rpc`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ d: entry.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
+				}),
+			);
+			if (res.status === 409) throw new Error(LATE);
 			const body = await res.json();
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
 			const out = deps.open(key, body.b);
@@ -155,9 +175,12 @@
 				const ctrl = new AbortController();
 				c.abort = ctrl;
 				try {
-					const b = deps.seal(key, { t: Date.now(), hub: c.hubId, since: c.seq, focus: c.focus || undefined });
-					const res = await deps.fetch(`${originOf(mc)}/api/stream?d=${encodeURIComponent(mc.d)}&b=${b}`, { signal: ctrl.signal, cache: "no-store" });
+					const res = await sealed(() => {
+						const b = deps.seal(key, { t: Date.now(), hub: c.hubId, since: c.seq, focus: c.focus || undefined });
+						return deps.fetch(`${originOf(mc)}/api/stream?d=${encodeURIComponent(mc.d)}&b=${b}`, { signal: ctrl.signal, cache: "no-store" });
+					});
 					if (res.status === 401) return revoked(id, "This phone was removed from that computer");
+					// Still late after a fresh seal: the clocks disagree; keep retrying with the backoff, never forget the computer.
 					if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
 					const reader = res.body.getReader();
 					const dec = new TextDecoder();

@@ -556,11 +556,18 @@ export class Hub {
 		send(res, 200, { b: seal(pairing.key, { d: device.id, k: device.key, role: device.role, host: this.machine.name, machine: this.machine }) });
 	}
 
-	private authenticate(d: unknown, b: unknown): { device: Device; value: any } | undefined {
+	/**
+	 * The device and payload of a sealed request, or undefined (unknown device, forged or garbled: 401). "stale": sealed with
+	 * a paired device's key but outside the time window or seen before, e.g. a request the phone's browser held back while
+	 * it slept, or sent twice. The hub does nothing with it and answers 409, not 401, so the phone seals a fresh one
+	 * instead of forgetting this computer.
+	 */
+	private authenticate(d: unknown, b: unknown): { device: Device; value: any } | "stale" | undefined {
 		const device = this.devices.get(String(d ?? ""));
 		if (!device) return undefined;
 		const opened = open<any>(unb64u(device.key), String(b ?? ""));
-		if (!opened || !this.replay.accept(opened.nonce, opened.value?.t)) return undefined;
+		if (!opened) return undefined;
+		if (!this.replay.accept(opened.nonce, opened.value?.t)) return "stale";
 		this.devices.touch(device.id);
 		return { device, value: opened.value };
 	}
@@ -568,6 +575,7 @@ export class Hub {
 	private async rpc(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const body = await readJson(req);
 		const auth = this.authenticate(body?.d, body?.b);
+		if (auth === "stale") return send(res, 409, { error: "stale request" });
 		if (!auth) return send(res, 401, { error: "unauthorized" });
 		const key = unb64u(auth.device.key);
 		try {
@@ -663,6 +671,7 @@ export class Hub {
 
 	private stream(url: URL, req: IncomingMessage, res: ServerResponse): void {
 		const auth = this.authenticate(url.searchParams.get("d"), url.searchParams.get("b"));
+		if (auth === "stale") return send(res, 409, { error: "stale request" });
 		if (!auth) return send(res, 401, { error: "unauthorized" });
 		res.writeHead(200, {
 			"content-type": "text/event-stream",

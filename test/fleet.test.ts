@@ -67,13 +67,13 @@ async function machine(name: string, agent: string, port?: number, dir = tmp()) 
 	return { hub, link, calls, keys, port, dir, url: `http://127.0.0.1:${port}`, stop };
 }
 
-function phoneFleet(origin: string, seed: Record<string, unknown> = {}, fetchImpl: typeof fetch = fetch) {
+function phoneFleet(origin: string, seed: Record<string, unknown> = {}, fetchImpl: typeof fetch = fetch, sealImpl: typeof seal = seal) {
 	const mem = new Map<string, unknown>(Object.entries(seed));
 	const events: { id: string; ev: any }[] = [];
 	const states: string[] = [];
 	const revoked: string[] = [];
 	const fleet = createFleet({
-		seal,
+		seal: sealImpl,
 		open: (k: Uint8Array, s: string) => {
 			const o = open<any>(k, s);
 			if (!o) throw new Error("could not decrypt");
@@ -211,6 +211,69 @@ test("a machine that revokes this phone is reported; removing one forgets its se
 	assert.deepEqual(fleet.remove(entry.id), ["B"]);
 	assert.equal(fleet.machines.length, 1);
 	assert.equal(fleet.machineOf("B"), undefined);
+});
+
+test("a request that went out long after it was sealed (the phone slept on it) is sealed afresh, not taken as a removal", async () => {
+	const laptop = await machine("laptop", "A");
+	let late = 0; // the next `late` requests carry a time from 11 minutes ago
+	const backdated = ((k: Uint8Array, v: any) => seal(k, late > 0 && late-- ? { ...v, t: v.t - 11 * 60_000 } : v)) as typeof seal;
+	const { fleet, revoked, states } = phoneFleet(laptop.url, {}, fetch, backdated);
+	const entry = fleet.add({ ...(await pairWith(laptop.hub)), primary: true });
+	fleet.start();
+	await until(() => !!fleet.machineOf("A"));
+
+	// An action: the late copy is refused (409) and does nothing; the fresh one runs once.
+	late = 1;
+	assert.deepEqual(await fleet.call("A", "send", { text: "hi" }), { from: "laptop", m: "send" });
+	assert.deepEqual(laptop.calls, ["send"]);
+
+	// The event stream: the watchdog drops a frozen socket, and the reconnect goes out late.
+	late = 1;
+	states.length = 0;
+	fleet.watch(Date.now() + 60_000);
+	await until(() => states.includes(`${entry.id}:offline`) && fleet.state(entry.id) === "online", 10_000);
+	assert.equal(late, 0, "the late reconnect was sent");
+	assert.deepEqual(revoked, []);
+	assert.equal(fleet.machines.length, 1);
+
+	// A clock that is really off: calls say so, the stream keeps trying, and the computer is never forgotten.
+	late = Infinity;
+	await assert.rejects(fleet.call("A", "snapshot", {}), /clock is more than 10 minutes off/);
+	fleet.watch(Date.now() + 60_000);
+	await until(() => fleet.state(entry.id) === "offline");
+	await new Promise((r) => setTimeout(r, 1200));
+	assert.equal(fleet.state(entry.id), "offline");
+	assert.deepEqual(revoked, []);
+	late = 0;
+	await until(() => fleet.state(entry.id) === "online", 10_000);
+});
+
+test("one 401 is checked with a fresh request first: an older hub says 401 to a late request too", async () => {
+	const laptop = await machine("laptop", "A");
+	let deny = 0; // answer the next `deny` requests with 401, as an older hub does to a late one
+	const older = (async (url: string, init?: RequestInit) => {
+		if (deny > 0 && deny--) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+		return fetch(url, init);
+	}) as typeof fetch;
+	const { fleet, revoked, states } = phoneFleet(laptop.url, {}, older);
+	const dev = await pairWith(laptop.hub);
+	const entry = fleet.add({ ...dev, primary: true });
+	fleet.start();
+	await until(() => !!fleet.machineOf("A"));
+
+	deny = 1;
+	assert.deepEqual(await fleet.call("A", "status", {}), { from: "laptop", m: "status" });
+	deny = 1;
+	states.length = 0;
+	fleet.watch(Date.now() + 60_000);
+	await until(() => states.includes(`${entry.id}:offline`) && fleet.state(entry.id) === "online", 10_000);
+	assert.deepEqual(revoked, []);
+
+	// Removed for real: the fresh request gets 401 as well.
+	laptop.hub["devices"].remove([dev.d]);
+	await assert.rejects(fleet.call("A", "status", {}), /no longer paired/);
+	assert.deepEqual(revoked, [entry.id]);
+	assert.equal(fleet.state(entry.id), "revoked");
 });
 
 test("adding the same computer again replaces it instead of listing it twice", async () => {

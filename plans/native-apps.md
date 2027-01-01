@@ -36,11 +36,11 @@ Non-goals: CarPlay (not essential; in the car the phone's audio routes through t
 
 All of it exists today; the web app (`web/app.js`, `web/voice.js`) is the reference client and `test/phone.ts` a minimal one in TypeScript.
 
-**Envelope** (`src/crypto.ts`): `seal(key, value) = base64url(nonce24 ‖ secretbox(JSON(value), nonce, key))`; base64url without padding. Every request payload includes `t` (client time, ms); the hub rejects payloads outside ±10 min of its clock and replayed nonces (`ReplayGuard`).
+**Envelope** (`src/crypto.ts`): `seal(key, value) = base64url(nonce24 ‖ secretbox(JSON(value), nonce, key))`; base64url without padding. Every request payload includes `t` (client time, ms); the hub rejects payloads outside ±10 min of its clock and replayed nonces (`ReplayGuard`) with HTTP 409 `stale request`: the device is still paired, so seal a fresh request (new `t`, new nonce) and send it again; never unpair on 409.
 
 **Pairing** (single use, 10 min): the QR encodes `<origin>/#p=<pairingId>.<base64url key>` (`Hub.createPairing`). The app `POST <origin>/api/pair` with `{ p: pairingId, b: seal(pairKey, { t, name }) }` and gets `{ b: seal(pairKey, { d, k, role, host }) }`: device id `d`, device key `k` (base64url, 32 bytes), `role` (always `control`), `host` (machine name). Store `{ origin, d, k, role, host }` in the Keychain. 410 = expired/used, 401 = bad.
 
-**RPC:** `POST <origin>/api/rpc` with `{ d, b: seal(k, { t, m, p }) }` → `{ b: seal(k, { r }) }` or `{ b: seal(k, { e: message }) }`; HTTP 401 = device revoked/unknown (unpair). Hub methods (`Hub.deviceCall`): `hub` (→ `{ hubId, host, seq, agents: AgentInfo[], device, pushKey, pushOn }`), `focus { client, agent }`, `push`, `devices`, `revoke { ids }`, `pair`, and `agent { agent, m, p }` which forwards method `m` to that pi session (`Bridge.handle`). Agent methods used by the app:
+**RPC:** `POST <origin>/api/rpc` with `{ d, b: seal(k, { t, m, p }) }` → `{ b: seal(k, { r }) }` or `{ b: seal(k, { e: message }) }`; HTTP 401 = device revoked/unknown (unpair, but older hubs also answer 401 to a late request, so unpair only when a freshly sealed retry gets 401 too); 409 = late or replayed (seal afresh, retry). Hub methods (`Hub.deviceCall`): `hub` (→ `{ hubId, host, seq, agents: AgentInfo[], device, pushKey, pushOn }`), `focus { client, agent }`, `push`, `devices`, `revoke { ids }`, `pair`, and `agent { agent, m, p }` which forwards method `m` to that pi session (`Bridge.handle`). Agent methods used by the app:
 
 | Method | Params → result | Used for |
 |---|---|---|
