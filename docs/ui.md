@@ -133,7 +133,7 @@ The helpers are in `web/app.js`. `voice.js` gets them through `window.PiMobile`.
 | Component | Build with | Rules |
 |---|---|---|
 | Element / icon | `el(tag, cls, text)`, `icon(name)` | No `innerHTML` with data; text goes in as text |
-| Bottom sheet | `openSheet(build, { title, subtitle })`, `closeSheet()` | Focus moves to the first row or field on open and returns to the opener on close; Escape and the backdrop close it; titled sheets get `aria-labelledby`. One sheet at a time: opening another replaces its body |
+| Bottom sheet | `openSheet(build, { title, subtitle })`, `closeSheet()` | Focus moves to the first row or field on open and returns to the opener on close; Escape, the backdrop and Back (Android's back gesture, the browser's Back) close it; titled sheets get `aria-labelledby`. One sheet at a time: opening another replaces its body (one Back still closes it) |
 | Grouped list | `section(body, text, count)`, `group(body)`, `row(g, { lead, title, sub, extra, trail, cls, onclick, label })` | Rows are buttons, 52 px tall, separated by an inset hairline. Selection is `aria-pressed` plus a trailing `check` icon (hidden when false). `.row.current` marks where you are; `.row.danger` is a destructive action |
 | Two-way choice | `.seg` with `button[aria-pressed]`; `.seg.wide` in sheets | Exactly two or three short options; the selected one uses `--seg-on` + `--shadow-1` |
 | Several choices | `.chips` | A short set of equal options, e.g. thinking levels |
@@ -176,6 +176,7 @@ The helpers are in `web/app.js`. `voice.js` gets them through `window.PiMobile`.
   - swallow the click that follows a press;
   - still work with Enter and Space as plain taps.
 - **Several computers** never change the single-computer UI: no chips, sections or wording appear until a second computer is added. Requests go to the session's own computer (`fleet.call`); speech goes to whichever computer can do it (`speechCall`).
+- **Back closes the top layer.** Android's back (the edge swipe or the button), the browser's Back and Safari's edge swipe close what is on top, a sheet, the image viewer or voice mode (voice mode as Escape and End do), instead of leaving the app; with nothing open, Back leaves as usual. Each open layer holds one history entry (`pushLayer(name, close)` / `dropLayer(name)` in `app.js`, also on `window.PiMobile` for `voice.js`); a layer closed any other way gives its entry back, so no Back press is ever spent on nothing. A new full-screen layer calls both.
 - **Sheets that open by themselves** (an offer from another computer) pass `unprompted: true` to `openSheet`, so focus lands on the title instead of a pre-selected button.
 - **Haptics** happen only inside a user gesture: `navigator.vibrate` where it exists, otherwise the iOS switch trick (design-principles.md §7).
 
@@ -204,8 +205,8 @@ npm run shots -- --only voice --theme dark --width 390 --out /tmp/s
 ```
 
 `shots` (`test/ui/shots.mjs`) uses `puppeteer-core` with the local Chrome; set `CHROME=/path` if it is not in the usual place. It covers six flows:
-- **app:** pairing, sessions, transcript, open tools, working, confirm and select questions, menu, models, new session, slash commands, and focus rings, including inside a sheet;
-- **voice:** dictation, every voice-mode state, mute, the settings sheet, push to talk with a real held press;
+- **app:** pairing, sessions, transcript, open tools, working, confirm and select questions, menu, models, new session, Back closing the sheet (and leaving no history entry behind when a sheet closes another way), slash commands, and focus rings, including inside a sheet;
+- **voice:** dictation, every voice-mode state, mute, the settings sheet, push to talk with a real held press, Back closing the settings sheet and then voice mode;
 - **draft:** a long dictation forming into a draft with the real drafting engine and a scripted recogniser and models (`window.PiDraftDebug` shortens the chunks; the microphone is a buzz made in the page): forming, a change glowing, the 9-minute warning, the check, dictating a change, the change (struck through), the same without motion (margin marks), editing as text, sent, kept as text, and lost by the computer while forming (`lose` on the fixture's stdin): the sheet says so, then ✓ makes the whole recording a dictation;
 - **picker:** the voice picker from the menu and from voice mode;
 - **machines:** a second fixture computer offered and added, one list from both, the Computers menu, the box going offline and coming back then a second offer added from its notification without a sheet (`box`, `box again`, `box off`, `box on` on the fixture's stdin), and a herdr New session started on the box (its folders only; the fixture logs `spawn <computer> <folder>`);

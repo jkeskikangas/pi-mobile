@@ -132,7 +132,7 @@
 	async function pairFromHash() {
 		const m = /[#&]p=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)/.exec(location.hash);
 		if (!m) return false;
-		history.replaceState(null, "", location.pathname + location.search);
+		history.replaceState(history.state, "", location.pathname + location.search);
 		showEmpty("<h2>Pairing…</h2>");
 		const key = unb64u(m[2]);
 		try {
@@ -864,6 +864,7 @@
 		v.append(stage, close);
 		if (count > 1) v.append(counter, prev, next);
 		viewer = { node: v, opener: document.activeElement, step: (d) => count > 1 && show(index + d) };
+		pushLayer("viewer", closeViewer);
 		document.body.appendChild(v);
 		show(index);
 		close.focus({ preventScroll: true });
@@ -872,6 +873,7 @@
 		if (!viewer) return;
 		const { node, opener } = viewer;
 		viewer = null;
+		dropLayer("viewer");
 		node.remove();
 		opener?.focus?.({ preventScroll: true });
 	}
@@ -1437,6 +1439,60 @@
 		$("suggest").hidden = true;
 	}
 
+	// ── Back ───────────────────────────────────────────────────────────────────────
+	// Android's back (the edge swipe or the button), the browser's Back and Safari's edge swipe walk the page's history.
+	// Each open layer (a sheet, the image viewer, voice mode) holds one history entry, so Back closes the layer on top
+	// instead of leaving the app; a layer closed any other way gives its entry back. History follows the layers a tick
+	// later, so closing one sheet and opening the next in the same tap moves nothing.
+	const layers = []; // { name, close }, the top one last
+	let backSync = 0;
+	let backMove = 0; // our own history.go() on its way: its popstate is ours, not the user's Back
+	/** How many layers the current history entry stands for. */
+	const backDepth = () => (Number.isInteger(history.state?.piLayers) ? history.state.piLayers : 0);
+	// Reloaded (a new build) with a layer open: this page starts with none.
+	if (backDepth()) history.replaceState({ ...history.state, piLayers: 0 }, "");
+	function syncBack() {
+		backSync = 0;
+		if (backMove) return;
+		const depth = backDepth();
+		try {
+			for (let d = depth + 1; d <= layers.length; d++) history.pushState({ ...history.state, piLayers: d }, "");
+			if (layers.length < depth) {
+				// A popstate that never comes (a browser that refused) mustn't leave Back ignored for good.
+				const move = setTimeout(() => backMove === move && ((backMove = 0), laterSync()), 1500);
+				backMove = move;
+				history.go(layers.length - depth);
+			}
+		} catch {}
+	}
+	function laterSync() {
+		if (!backSync) backSync = setTimeout(syncBack, 0);
+	}
+	/** A layer opened; Back runs `close`, which ends in dropLayer. A layer that is open already stays where it is. */
+	function pushLayer(name, close) {
+		if (layers.some((l) => l.name === name)) return;
+		layers.push({ name, close });
+		laterSync();
+	}
+	/** A layer closed: by its own button, Escape, a choice in it, or Back. */
+	function dropLayer(name) {
+		const i = layers.findIndex((l) => l.name === name);
+		if (i < 0) return;
+		layers.splice(i, 1);
+		laterSync();
+	}
+	window.addEventListener("popstate", () => {
+		if (backMove) {
+			clearTimeout(backMove);
+			backMove = 0;
+			return laterSync();
+		}
+		// Back to an entry that stands for fewer layers: close the ones above it, the top one first.
+		const depth = backDepth();
+		while (layers.length > depth) layers.pop().close();
+		laterSync();
+	});
+
 	// ── sheets ─────────────────────────────────────────────────────────────────────
 	let sheetOpener = null;
 	/** Runs when the current sheet goes away (closed or replaced), e.g. to turn the camera off. */
@@ -1471,6 +1527,7 @@
 		if (head) panel.setAttribute("aria-labelledby", "sheetTitle");
 		else panel.removeAttribute("aria-labelledby");
 		if ($("sheet").hidden) sheetOpener = document.activeElement;
+		pushLayer("sheet", closeSheet);
 		$("sheet").hidden = false;
 		panel.scrollTop = 0;
 		// A sheet that opened by itself (an offer from another computer) starts at its title, so nothing
@@ -1481,6 +1538,7 @@
 	function closeSheet() {
 		if ($("sheet").hidden) return;
 		endSheet();
+		dropLayer("sheet");
 		$("sheet").hidden = true;
 		sheetOpener?.focus?.({ preventScroll: true });
 		sheetOpener = null;
@@ -2648,7 +2706,7 @@
 		if (fromPush) store.set(AGENT_KEY, fromPush);
 		// "Add" on an offer's notification: accepted as soon as the offer arrives on the stream.
 		if (query.get("accept")) S.accepted = query.get("accept");
-		if (location.search) history.replaceState(null, "", location.pathname + location.hash);
+		if (location.search) history.replaceState(history.state, "", location.pathname + location.hash);
 		// The service worker keeps a copy of the app (it opens while this computer sleeps) and shows notifications.
 		if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 		if (pushSupported()) {
@@ -2683,6 +2741,8 @@
 		row,
 		group,
 		closeSheet,
+		pushLayer,
+		dropLayer,
 		rpc,
 		call,
 		toast,
